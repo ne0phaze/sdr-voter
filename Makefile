@@ -3,7 +3,6 @@ PKG := ./cmd/sdr-voter
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 LINUX_ARCHES := amd64 arm64 armhf
-WIN_RTLSDR_ZIP := dist/cache/Release.zip
 
 .PHONY: all build test vet fmt clean cross-amd64 cross-arm64 cross-armhf cross-windows-amd64 cross-all package run-synth
 
@@ -61,12 +60,6 @@ package: cross-all
 		cp scripts/uninstall.ps1 "$$stage/uninstall.ps1"; \
 		cp README.md "$$stage/README.md"; \
 		cp LICENSE "$$stage/LICENSE"; \
-		if [ -f "$(WIN_RTLSDR_ZIP)" ]; then \
-			python3 -c 'import zipfile, os, sys; z=zipfile.ZipFile(sys.argv[1]); dst=sys.argv[2]; files=["x64/rtl_tcp.exe","x64/rtl_sdr.exe","x64/rtl_test.exe","x64/rtlsdr.dll","x64/pthreadVC2.dll","x64/msvcr100.dll"]; [open(os.path.join(dst, os.path.basename(f)),"wb").write(z.read(f)) for f in files]' "$(WIN_RTLSDR_ZIP)" "$$stage"; \
-			cp packaging/THIRD_PARTY_NOTICES.windows.txt "$$stage/THIRD_PARTY_NOTICES.txt"; \
-		else \
-			echo "WARNING: $(WIN_RTLSDR_ZIP) not found; building Windows zip without bundled rtl_tcp.exe/rtlsdr.dll"; \
-		fi; \
 		(cd dist/release && zip -rq "$(BINARY)-$(VERSION)-windows-amd64.zip" "$(BINARY)-$(VERSION)-windows-amd64"); \
 		rm -rf "$$stage"
 	@cp scripts/install.sh dist/release/install.sh

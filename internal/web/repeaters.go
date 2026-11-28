@@ -15,7 +15,7 @@ import (
 var bundledRepeatersGZ []byte
 
 // RepeaterEntry describes a single amateur radio FM repeater in the offline US directory
-// (merged from active stats.allstarlink.org nodes and HearHam/WWARA coordinator data).
+// (merged from active AllStarLink node directories and the HearHam repeater JSON API).
 type RepeaterEntry struct {
 	Callsign  string  `json:"callsign"`
 	State     string  `json:"state"`

@@ -10,7 +10,7 @@ Software-defined AllStarLink (`chan_voter`) receiver and voter platform written 
   - **Public Read-Only View:** Live VOTER RSSI (`0–255`), Carrier Power, FM Quieting ("squaly"), CTCSS/PL detection, sparkline, and **128-bin real-time SDR RF Spectrum & Scrolling Waterfall** — safe to expose publicly with zero access to settings or credentials.
   - **Password-Protected Operator & Admin Console:** Salted PBKDF2-HMAC-SHA256 multi-user accounts (`admin` / `operator`), `HttpOnly`/`SameSite=Strict` sessions, **automatic IP blocking** against rapid login pounding, brute-force attacks, 404 directory scanning, and common vulnerability scanners, plus a **persistent Audit Log** tracking visits, logins, blocks, and exact setting diffs.
   - **4 Color Schemes** (Midnight SDR, Green Phosphor, Amber Shack, Daylight Clean) and a built-in **Operator Manual** inside the protected console.
-  - **Offline 21,000+ Repeater Directory & Custom Presets:** Search AllStarLink + HearHam/WWARA repeaters by callsign, AllStar Node #, city, state, band, frequency, or PL tone, and save any repeater as a persistent **Quick Preset** (`Voter RX Input` or `Monitor Output`).
+  - **Offline 21,000+ Repeater Directory & Custom Presets:** Search AllStarLink + HearHam repeaters by callsign, AllStar Node #, city, state, band, frequency, or PL tone, and save any repeater as a persistent **Quick Preset** (`Voter RX Input` or `Monitor Output`).
   - **Automatic Config Persistence & Diagnostics:** Auto-saves `sdr-voter.toml`, supports one-click TOML Import/Export, live browser audio monitor, WAV & raw `.cu8` IQ capture, Auto-Record, Send Over Repeater, and Auto-Parrot test mode.
 - **AllStarLink `chan_voter` UDP RX Client:**
   - CHAP CRC-32 authentication handshake, General-Purpose mode (`0x0020`), NAT keep-alives, 20 ms TX frame pacing, and guaranteed closing `RSSI=0` COR drop on unkey/stop/error.
@@ -44,7 +44,7 @@ sudo ./install.sh
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-> The Windows release archive bundles `rtl_tcp.exe`, `rtl_sdr.exe`, `rtl_test.exe`, and `rtlsdr.dll` (RTL-SDR V3/V4 ready; install the WinUSB driver via [Zadig](https://zadig.akeo.ie/)).
+> For local USB RTL-SDR dongles on Windows, `install.ps1` offers to download the official x64 RTL-SDR utilities (`rtl_tcp.exe`, `rtlsdr.dll`) directly from [rtlsdrblog/rtl-sdr-blog](https://github.com/rtlsdrblog/rtl-sdr-blog/releases) (with SHA-256 verification; RTL-SDR V3/V4 ready; install the WinUSB driver via [Zadig](https://zadig.akeo.ie/)).
 
 ### Clean Uninstall
 
@@ -81,24 +81,27 @@ sdr-voter --backend rtl_tcp --rtl-tcp 192.0.2.50:1234 --freq 146340000 --ctcss 1
 make build
 make test
 make cross-all
-make package VERSION=v0.2.21
+make package VERSION=v0.2.22
 ```
 
-## Credits & Acknowledgments
+## Credits, Data Licenses & Acknowledgments
 
-`sdr-voter` is a clean-room Go implementation built on the shoulders of the open-source amateur radio and SDR community. Sincere thanks and credit to the developers, projects, and data providers whose protocols, drivers, and ecosystems made this project possible:
+`sdr-voter` is an independent, clean-room Go implementation built on the shoulders of the open-source amateur radio and SDR community. `sdr-voter` is **not affiliated with, sponsored by, or endorsed by AllStarLink, Inc., Osmocom, RTL-SDR Blog, or HearHam**.
+
+Sincere thanks and credit to the developers, projects, and open data providers whose protocols, drivers, and directories made this project possible:
 
 - **AllStarLink & `app_rpt` Developers (originally created by Jim Dixon, WB6NIL — SK):**
   `sdr-voter`'s UDP voter client implements the open AllStarLink `chan_voter` / RTCM wire protocol (CHAP CRC-32 authentication, General-Purpose mode, RSSI/G.711 µ-law frames, and timing).
   - Project: [AllStarLink / app_rpt](https://github.com/AllStarLink/app_rpt) • [allstarlink.org](https://www.allstarlink.org/)
+  - *Trademark notice:* "AllStarLink" is a trademark of AllStarLink, Inc., used here solely to accurately describe protocol compatibility.
 - **Osmocom `rtl-sdr` Project (Steve Markgraf, Dimitri Stolnikov, Hoernchen & contributors):**
   For pioneering open-source RTL2832U SDR drivers and the `rtl_tcp` network IQ streaming protocol used by `sdr-voter`'s local and remote SDR backends.
   - Project: [osmocom/rtl-sdr](https://github.com/osmocom/rtl-sdr) • [osmocom.org/projects/rtl-sdr](https://osmocom.org/projects/rtl-sdr)
 - **RTL-SDR Blog (`rtlsdrblog/rtl-sdr-blog`):**
-  For maintaining the RTL-SDR V3/V4 driver fork (Release V1.4.0, GPL-2.0) whose prebuilt Windows companion utilities (`rtl_tcp.exe`, `rtl_sdr.exe`, `rtl_test.exe`, `rtlsdr.dll`) are bundled in the Windows release archive (see [THIRD_PARTY_NOTICES.windows.txt](packaging/THIRD_PARTY_NOTICES.windows.txt)).
-  - Project: [rtlsdrblog/rtl-sdr-blog](https://github.com/rtlsdrblog/rtl-sdr-blog)
-- **Amateur Radio Repeater & Node Directories:**
-  The bundled offline repeater search index aggregates publicly published directory data from [AllStarLink](https://stats.allstarlink.org/) (`stats.allstarlink.org` / `allmondb.allstarlink.org`), [HearHam](https://hearham.com/), and regional amateur radio frequency coordinators (including WWARA).
+  For maintaining the RTL-SDR V3/V4 driver fork (GPL-2.0). On Windows, `install.ps1` downloads the official upstream release directly from [rtlsdrblog/rtl-sdr-blog](https://github.com/rtlsdrblog/rtl-sdr-blog/releases) on demand (no third-party binaries are bundled in `sdr-voter` releases).
+- **Bundled Offline Repeater & Node Directory (`internal/web/static/repeaters.json.gz`):**
+  - **HearHam ([hearham.com](https://hearham.com/repeaters)):** Public repeater listings retrieved via the HearHam JSON API (`/api/repeaters/v1`), which HearHam explicitly provides free to download and use in online/offline applications.
+  - **AllStarLink ([allstarlink.org](https://www.allstarlink.org/terms/)):** Public AllStarLink node directory entries (`stats.allstarlink.org` / `allmondb.allstarlink.org`), adapted and normalized into the bundled offline lookup index under the [Creative Commons Attribution-ShareAlike 4.0 International License (CC BY-SA 4.0)](https://creativecommons.org/licenses/by-sa/4.0/). Changes made: filtered to active/registered RF nodes and merged with HearHam repeater metadata into a compact JSON index.
 - **Zadig (Pete Batard):**
   Recommended Windows WinUSB driver installation utility for RTL-SDR USB dongles ([zadig.akeo.ie](https://zadig.akeo.ie/)).
 - **The Go Project:**
@@ -106,6 +109,5 @@ make package VERSION=v0.2.21
 
 ## License
 
-`sdr-voter` is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE) for full terms.
-
-Third-party companion binaries bundled in the Windows release archive remain under their respective licenses — see [packaging/THIRD_PARTY_NOTICES.windows.txt](packaging/THIRD_PARTY_NOTICES.windows.txt).
+- **Source Code:** Licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE) for full terms.
+- **Bundled Repeater Directory (`internal/web/static/repeaters.json.gz`):** Portions derived from AllStarLink public directories are shared under **CC BY-SA 4.0** ([creativecommons.org/licenses/by-sa/4.0](https://creativecommons.org/licenses/by-sa/4.0/)); HearHam repeater entries are included with attribution per [hearham.com/repeaters](https://hearham.com/repeaters).

@@ -11,6 +11,7 @@ param(
     [switch]$NoPath,
     [switch]$Configure,
     [switch]$NonInteractive,
+    [switch]$SkipRtlSdr,
     [switch]$CheckDeps,
     [switch]$DryRun
 )
@@ -31,7 +32,7 @@ function Test-Dependencies([string]$TargetDir) {
         } elseif ($inPath) {
             Write-Host ("  [OK]      {0,-14} ({1})" -f $tool, $inPath.Source)
         } else {
-            Write-Host ("  [MISSING] {0,-14} (bundled in release zip; needed for local USB RTL-SDR)" -f $tool)
+            Write-Host ("  [MISSING] {0,-14} (downloaded from official rtlsdrblog/rtl-sdr-blog release for local USB RTL-SDR)" -f $tool)
         }
     }
     try {
@@ -248,11 +249,44 @@ try {
     Copy-Item (Join-Path $srcDir "sdr-voter.exe") (Join-Path $InstallDir "sdr-voter.exe") -Force
     Write-Log "Installed binary: $(Join-Path $InstallDir 'sdr-voter.exe')"
 
-    # Copy bundled Windows RTL-SDR helper tools & DLLs if present in the archive
-    foreach ($helper in @("rtl_tcp.exe", "rtl_sdr.exe", "rtl_test.exe", "rtlsdr.dll", "pthreadVC2.dll", "msvcr100.dll", "THIRD_PARTY_NOTICES.txt")) {
-        $srcHelper = Join-Path $srcDir $helper
-        if (Test-Path $srcHelper) {
-            Copy-Item $srcHelper (Join-Path $InstallDir $helper) -Force
+    # Install Windows RTL-SDR utilities (rtl_tcp.exe / rtlsdr.dll) directly from upstream rtlsdrblog/rtl-sdr-blog release
+    $rtlTcpDest = Join-Path $InstallDir "rtl_tcp.exe"
+    $rtlTcpInPath = Get-Command "rtl_tcp.exe" -ErrorAction SilentlyContinue
+    if (-not $SkipRtlSdr -and -not (Test-Path $rtlTcpDest) -and -not $rtlTcpInPath) {
+        $doDownloadRtl = $true
+        if (-not $NonInteractive) {
+            Write-Host ""
+            $dlAns = Read-Host "Download Windows RTL-SDR utilities (rtl_tcp.exe / rtlsdr.dll) directly from rtlsdrblog/rtl-sdr-blog? [Y/n]"
+            if ($dlAns -match '^(n|no)$') { $doDownloadRtl = $false }
+        }
+        if ($doDownloadRtl) {
+            $rtlUrl = "https://github.com/rtlsdrblog/rtl-sdr-blog/releases/download/V1.4.0/Release.zip"
+            $rtlExpectedHash = "7EF33F1304647F65E5E0FDE43637A73D54F076E91E651A3CECC4F55A17FD9815"
+            $rtlTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("rtlsdr-blog-" + [guid]::NewGuid().ToString("N"))
+            try {
+                New-Item -ItemType Directory -Path $rtlTmp -Force | Out-Null
+                $rtlZip = Join-Path $rtlTmp "Release.zip"
+                Write-Log "Downloading RTL-SDR utilities from $rtlUrl ..."
+                Invoke-WebRequest -Uri $rtlUrl -Headers @{ "User-Agent" = "sdr-voter-installer" } -OutFile $rtlZip
+                $actualHash = (Get-FileHash -Path $rtlZip -Algorithm SHA256).Hash.ToUpperInvariant()
+                if ($actualHash -ne $rtlExpectedHash) {
+                    throw "SHA-256 mismatch for RTL-SDR Release.zip (expected $rtlExpectedHash, got $actualHash)"
+                }
+                $rtlExtract = Join-Path $rtlTmp "out"
+                Expand-Archive -Path $rtlZip -DestinationPath $rtlExtract -Force
+                foreach ($helper in @("rtl_tcp.exe", "rtl_sdr.exe", "rtl_test.exe", "rtlsdr.dll", "pthreadVC2.dll", "msvcr100.dll")) {
+                    $srcHelper = Join-Path $rtlExtract "x64\$helper"
+                    if (Test-Path $srcHelper) {
+                        Copy-Item $srcHelper (Join-Path $InstallDir $helper) -Force
+                    }
+                }
+                Write-Log "Installed Windows RTL-SDR utilities from rtlsdrblog/rtl-sdr-blog (V1.4.0)."
+            } catch {
+                Write-Warning "Could not download RTL-SDR utilities automatically: $_"
+                Write-Warning "You can download them manually from https://github.com/rtlsdrblog/rtl-sdr-blog/releases and extract x64\*.exe,*.dll into $InstallDir"
+            } finally {
+                if (Test-Path $rtlTmp) { Remove-Item -Path $rtlTmp -Recurse -Force -ErrorAction SilentlyContinue }
+            }
         }
     }
 
