@@ -1,0 +1,83 @@
+# `sdr-voter`
+
+Software-defined AllStarLink (`chan_voter`) receiver and voter platform written in pure Go (`CGO_ENABLED=0`, `-trimpath`) for portable single-binary deployment across Linux (`amd64`, `arm64`, `armhf`) and **Windows (`amd64`)**.
+
+## Key Features
+
+- **Responsive Web Console with Public Waterfall & Password-Protected Admin Portal:**
+  - **Public Read-Only View:** Live VOTER RSSI (`0–255`), Carrier Power, FM Quieting ("squaly"), CTCSS/PL detection, sparkline, and **128-bin real-time SDR RF Spectrum & Scrolling Waterfall** — safe to expose publicly with zero access to settings or credentials.
+  - **Password-Protected Operator & Admin Console:** Salted PBKDF2-HMAC-SHA256 multi-user accounts (`admin` / `operator`), `HttpOnly`/`SameSite=Strict` sessions, **automatic IP blocking** against rapid login pounding, brute-force attacks, 404 directory scanning, and common vulnerability scanners, plus a **persistent Audit Log** tracking visits, logins, blocks, and exact setting diffs.
+  - **4 Color Schemes** (Midnight SDR, Green Phosphor, Amber Shack, Daylight Clean) and a built-in **Operator Manual** inside the protected console.
+  - **Offline 21,000+ Repeater Directory & Custom Presets:** Search AllStarLink + HearHam/WWARA repeaters by callsign, AllStar Node #, city, state, band, frequency, or PL tone, and save any repeater as a persistent **Quick Preset** (`Voter RX Input` or `Monitor Output`).
+  - **Automatic Config Persistence & Diagnostics:** Auto-saves `sdr-voter.toml`, supports one-click TOML Import/Export, live browser audio monitor, WAV & raw `.cu8` IQ capture, Auto-Record, Send Over Repeater, and Auto-Parrot test mode.
+- **AllStarLink `chan_voter` UDP RX Client:**
+  - CHAP CRC-32 authentication handshake, General-Purpose mode (`0x0020`), NAT keep-alives, 20 ms TX frame pacing, and guaranteed closing `RSSI=0` COR drop on unkey/stop/error.
+- **Pluggable SDR Backends & Clean NBFM DSP:**
+  - `rtlsdr` (local USB via loopback `rtl_tcp` with live gain control), `rtl_tcp`, `file` (`.cu8`/`.cf32`), and `synth`.
+  - Automatic **`+53 kHz` hardware offset tuning** + digital NCO down-conversion (eliminates 0 Hz DC/LO spikes and ADC-clipping harmonic buzz), multi-stage FIR decimation, **80 ms Squelch-Tail Eliminator (STE)**, 50-tone CTCSS Goertzel detector, CTCSS voice notch + 300 Hz HPF + optional 750 µs de-emphasis, and experimental Voice Audio AGC / FM Deviation Meter.
+
+## Installation (Linux & Windows)
+
+Each GitHub Release includes prebuilt archives for `linux-amd64`, `linux-arm64`, `linux-armhf` (`.tar.gz`), and `windows-amd64` (`.zip`), plus interactive installer/uninstaller scripts (`install.sh` / `uninstall.sh`, `install.ps1` / `uninstall.ps1`).
+
+### Linux (Debian / Ubuntu / Mint / Raspberry Pi OS)
+
+`install.sh` checks dependencies (including conflicting `dvb_usb_rtl28xxu` kernel drivers), installs `rtl-sdr`, installs `/usr/local/bin/sdr-voter`, `/etc/sdr-voter/sdr-voter.toml`, and `sdr-voter.service`, and guides you through an interactive initial setup:
+
+```bash
+# From an extracted release archive:
+sudo ./install.sh
+
+# Optional flags:
+#   --check-deps      Audit system & RTL-SDR dependencies only
+#   --configure       Re-run interactive configuration prompts
+#   --non-interactive Skip prompts for automated deploys
+#   --enable-service  Enable and start sdr-voter.service without prompting
+#   --dry-run         Preview actions without modifying files
+```
+
+### Windows (PowerShell, no Admin required)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+> The Windows release archive bundles `rtl_tcp.exe`, `rtl_sdr.exe`, `rtl_test.exe`, and `rtlsdr.dll` (RTL-SDR V3/V4 ready; install the WinUSB driver via [Zadig](https://zadig.akeo.ie/)).
+
+### Clean Uninstall
+
+```bash
+# Linux (pass --all to also remove /etc/sdr-voter and installed apt packages):
+sudo sdr-voter-uninstall [--all]
+```
+
+```powershell
+# Windows:
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\sdr-voter\uninstall.ps1" -All
+```
+
+## Quick Usage Examples
+
+```bash
+# Launch real-time Web GUI (auto-opens browser on desktop)
+sdr-voter --web
+
+# Launch Web GUI accessible over LAN/VPN (create initial Admin account via browser)
+sdr-voter --web --web-listen 0.0.0.0:8080 --no-browser
+
+# Synthetic keyed NBFM + 100.0 Hz PL bench test (CLI mode)
+sdr-voter --backend synth --freq 146520000 --ctcss 100.0 --synth-ctcss 100.0 --duration 10s
+
+# Connect to a remote rtl_tcp server and stream to AllStarLink chan_voter
+sdr-voter --backend rtl_tcp --rtl-tcp 192.0.2.50:1234 --freq 146340000 --ctcss 100.0 \
+  --voter-enable --voter-host 198.51.100.10 --voter-port 1667 --voter-pass myclientpass
+```
+
+## Building from Source
+
+```bash
+make build
+make test
+make cross-all
+make package VERSION=v0.2.17
+```

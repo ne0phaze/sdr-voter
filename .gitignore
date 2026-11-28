@@ -1,0 +1,27 @@
+# Binaries & build outputs
+/bin/
+/dist/
+/sdr-voter
+*.exe
+*.test
+*.out
+
+# Local test captures & diagnostics
+*.wav
+*.iq
+*.cu8
+*.cf32
+*.raw
+/diagnostics/
+*.local.toml
+
+# Private planning / chat context docs & runtime security files (never publish)
+/.local-context/
+users.json
+audit.jsonl
+presets.json
+
+# Editor / OS junk
+.DS_Store
+*.swp
+*~

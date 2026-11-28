@@ -1,0 +1,850 @@
+package web
+
+import (
+	"bufio"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ne0phaze/sdr-voter/internal/config"
+)
+
+const (
+	sessionCookieName = "sdr_voter_session"
+	sessionTTL        = 24 * time.Hour
+	pbkdf2Iterations  = 100000
+	maxAuditEntries   = 600
+)
+
+// UserAccount represents a persisted Web UI account (passwords stored as PBKDF2-HMAC-SHA256).
+type UserAccount struct {
+	Username    string    `json:"username"`
+	Role        string    `json:"role"` // "admin" or "operator"
+	SaltHex     string    `json:"salt_hex"`
+	HashHex     string    `json:"hash_hex"`
+	CreatedAt   time.Time `json:"created_at"`
+	LastLoginAt time.Time `json:"last_login_at,omitempty"`
+	CreatedBy   string    `json:"created_by,omitempty"`
+}
+
+// PublicUser omits password hashes/salts for safe display in the Admin UI.
+type PublicUser struct {
+	Username    string    `json:"username"`
+	Role        string    `json:"role"`
+	CreatedAt   time.Time `json:"created_at"`
+	LastLoginAt time.Time `json:"last_login_at,omitempty"`
+	CreatedBy   string    `json:"created_by,omitempty"`
+}
+
+// Session represents an active authenticated browser session.
+type Session struct {
+	Token     string
+	Username  string
+	Role      string
+	IP        string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+}
+
+// AuditEvent records visits, logins, blocks, user management, and config changes.
+type AuditEvent struct {
+	Timestamp time.Time `json:"timestamp"`
+	Type      string    `json:"type"` // visit, login_ok, login_fail, logout, ip_blocked, ip_unblocked, vuln_probe, config_changed, gain_changed, receiver_started, receiver_stopped, user_created, user_deleted, password_changed, defaults_reset, repeater_tx
+	IP        string    `json:"ip"`
+	User      string    `json:"user,omitempty"`
+	Method    string    `json:"method,omitempty"`
+	Path      string    `json:"path,omitempty"`
+	UserAgent string    `json:"user_agent,omitempty"`
+	Details   string    `json:"details,omitempty"`
+}
+
+// IPBan tracks an automatically or manually blocked IP address.
+type IPBan struct {
+	IP         string    `json:"ip"`
+	Reason     string    `json:"reason"`
+	BlockedAt  time.Time `json:"blocked_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	OffenseNum int       `json:"offense_num"`
+	LastPath   string    `json:"last_path,omitempty"`
+}
+
+type ipActivity struct {
+	loginFails    []time.Time
+	loginAttempts []time.Time
+	notFoundPaths map[string]time.Time
+	apiHits       []time.Time
+	offenseCount  int
+	lastVisitLog  time.Time
+}
+
+// SecurityManager handles multi-user auth, session cookies, vuln-scanner/brute-force
+// auto-blocking, and persistent JSONL audit logging.
+type SecurityManager struct {
+	mu          sync.RWMutex
+	dataDir     string
+	usersPath   string
+	auditPath   string
+	setupToken  string // One-time token allowing remote first-admin creation if not on LAN/Tailscale
+	users       map[string]*UserAccount
+	sessions    map[string]*Session
+	bans        map[string]*IPBan
+	activity    map[string]*ipActivity
+	auditRing   []AuditEvent
+	requireAuth bool
+}
+
+// NewSecurityManager initializes persistent users, audit log, and active intrusion protection.
+func NewSecurityManager(dataDir string) (*SecurityManager, error) {
+	sm := &SecurityManager{
+		dataDir:     dataDir,
+		users:       make(map[string]*UserAccount),
+		sessions:    make(map[string]*Session),
+		bans:        make(map[string]*IPBan),
+		activity:    make(map[string]*ipActivity),
+		auditRing:   make([]AuditEvent, 0, maxAuditEntries),
+		requireAuth: true,
+		setupToken:  randomHex(12),
+	}
+	if dataDir != "" {
+		if err := os.MkdirAll(dataDir, 0o755); err != nil {
+			return nil, fmt.Errorf("create security data dir: %w", err)
+		}
+		sm.usersPath = filepath.Join(dataDir, "users.json")
+		sm.auditPath = filepath.Join(dataDir, "audit.jsonl")
+		_ = sm.loadUsers()
+		_ = sm.loadAuditTail()
+	}
+	return sm, nil
+}
+
+// SetupToken returns the one-time first-run setup token (only relevant when 0 users exist).
+func (sm *SecurityManager) SetupToken() string {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	return sm.setupToken
+}
+
+func (sm *SecurityManager) HasUsers() bool {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	return len(sm.users) > 0
+}
+
+func (sm *SecurityManager) loadUsers() error {
+	if sm.usersPath == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(sm.usersPath)
+	if err != nil {
+		return err
+	}
+	var list []*UserAccount
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return err
+	}
+	for _, u := range list {
+		if u.Username != "" {
+			sm.users[strings.ToLower(u.Username)] = u
+		}
+	}
+	return nil
+}
+
+func (sm *SecurityManager) saveUsersLocked() error {
+	if sm.usersPath == "" {
+		return nil
+	}
+	list := make([]*UserAccount, 0, len(sm.users))
+	for _, u := range sm.users {
+		list = append(list, u)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Username < list[j].Username })
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := sm.usersPath + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, sm.usersPath); err != nil {
+		_ = os.Remove(tmp)
+		return os.WriteFile(sm.usersPath, data, 0o600)
+	}
+	return nil
+}
+
+func (sm *SecurityManager) loadAuditTail() error {
+	if sm.auditPath == "" {
+		return nil
+	}
+	f, err := os.Open(sm.auditPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	var all []AuditEvent
+	for sc.Scan() {
+		var ev AuditEvent
+		if json.Unmarshal(sc.Bytes(), &ev) == nil {
+			all = append(all, ev)
+		}
+	}
+	if len(all) > maxAuditEntries {
+		all = all[len(all)-maxAuditEntries:]
+	}
+	sm.auditRing = append(sm.auditRing[:0], all...)
+	return nil
+}
+
+// LogAudit appends a structured event to the in-memory ring and persistent audit.jsonl file.
+func (sm *SecurityManager) LogAudit(ev AuditEvent) {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	if len(ev.UserAgent) > 140 {
+		ev.UserAgent = ev.UserAgent[:140]
+	}
+	sm.mu.Lock()
+	if len(sm.auditRing) >= maxAuditEntries {
+		copy(sm.auditRing, sm.auditRing[1:])
+		sm.auditRing[len(sm.auditRing)-1] = ev
+	} else {
+		sm.auditRing = append(sm.auditRing, ev)
+	}
+	auditPath := sm.auditPath
+	sm.mu.Unlock()
+
+	if auditPath != "" {
+		if line, err := json.Marshal(ev); err == nil {
+			if f, err := os.OpenFile(auditPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+				_, _ = f.Write(append(line, '\n'))
+				_ = f.Close()
+			}
+		}
+	}
+}
+
+// AuditEvents returns recent audit events newest-first.
+func (sm *SecurityManager) AuditEvents(limit int) []AuditEvent {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	if limit <= 0 || limit > len(sm.auditRing) {
+		limit = len(sm.auditRing)
+	}
+	out := make([]AuditEvent, 0, limit)
+	for i := len(sm.auditRing) - 1; i >= 0 && len(out) < limit; i-- {
+		out = append(out, sm.auditRing[i])
+	}
+	return out
+}
+
+// CreateUser adds a new user account with salted PBKDF2-HMAC-SHA256 password hashing.
+func (sm *SecurityManager) CreateUser(username, password, role, createdBy string) (PublicUser, error) {
+	username = strings.TrimSpace(username)
+	if len(username) < 3 || len(username) > 32 || strings.ContainsAny(username, " \t\r\n/\\:") {
+		return PublicUser{}, errors.New("username must be 3–32 characters with no spaces")
+	}
+	if len(password) < 8 {
+		return PublicUser{}, errors.New("password must be at least 8 characters")
+	}
+	role = strings.ToLower(strings.TrimSpace(role))
+	if role != "admin" && role != "operator" {
+		role = "operator"
+	}
+
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return PublicUser{}, err
+	}
+	hash := pbkdf2SHA256([]byte(password), salt, pbkdf2Iterations, 32)
+
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	key := strings.ToLower(username)
+	if _, exists := sm.users[key]; exists {
+		return PublicUser{}, fmt.Errorf("user %q already exists", username)
+	}
+	acc := &UserAccount{
+		Username:  username,
+		Role:      role,
+		SaltHex:   hex.EncodeToString(salt),
+		HashHex:   hex.EncodeToString(hash),
+		CreatedAt: time.Now().UTC(),
+		CreatedBy: createdBy,
+	}
+	sm.users[key] = acc
+	if err := sm.saveUsersLocked(); err != nil {
+		delete(sm.users, key)
+		return PublicUser{}, fmt.Errorf("save users: %w", err)
+	}
+	return toPublicUser(acc), nil
+}
+
+// UpdatePassword changes a user's password and revokes their existing sessions.
+func (sm *SecurityManager) UpdatePassword(username, newPassword string) error {
+	if len(newPassword) < 8 {
+		return errors.New("password must be at least 8 characters")
+	}
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return err
+	}
+	hash := pbkdf2SHA256([]byte(newPassword), salt, pbkdf2Iterations, 32)
+
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	key := strings.ToLower(strings.TrimSpace(username))
+	acc, ok := sm.users[key]
+	if !ok {
+		return fmt.Errorf("user %q not found", username)
+	}
+	acc.SaltHex = hex.EncodeToString(salt)
+	acc.HashHex = hex.EncodeToString(hash)
+	for tok, sess := range sm.sessions {
+		if strings.EqualFold(sess.Username, acc.Username) {
+			delete(sm.sessions, tok)
+		}
+	}
+	return sm.saveUsersLocked()
+}
+
+// DeleteUser deletes an account (refuses to delete the last remaining admin).
+func (sm *SecurityManager) DeleteUser(username string) error {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	key := strings.ToLower(strings.TrimSpace(username))
+	acc, ok := sm.users[key]
+	if !ok {
+		return fmt.Errorf("user %q not found", username)
+	}
+	if acc.Role == "admin" {
+		admins := 0
+		for _, u := range sm.users {
+			if u.Role == "admin" {
+				admins++
+			}
+		}
+		if admins <= 1 {
+			return errors.New("cannot delete the last remaining admin account")
+		}
+	}
+	delete(sm.users, key)
+	for tok, sess := range sm.sessions {
+		if strings.EqualFold(sess.Username, acc.Username) {
+			delete(sm.sessions, tok)
+		}
+	}
+	return sm.saveUsersLocked()
+}
+
+func (sm *SecurityManager) ListUsers() []PublicUser {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	out := make([]PublicUser, 0, len(sm.users))
+	for _, u := range sm.users {
+		out = append(out, toPublicUser(u))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Username < out[j].Username })
+	return out
+}
+
+func toPublicUser(u *UserAccount) PublicUser {
+	return PublicUser{
+		Username:    u.Username,
+		Role:        u.Role,
+		CreatedAt:   u.CreatedAt,
+		LastLoginAt: u.LastLoginAt,
+		CreatedBy:   u.CreatedBy,
+	}
+}
+
+// Authenticate verifies username/password, enforces rapid-pounding/brute-force auto-blocking,
+// and returns a fresh Session on success.
+func (sm *SecurityManager) Authenticate(ip, ua, username, password string) (*Session, error) {
+	now := time.Now().UTC()
+
+	// Check rapid-pounding (non-human speed: >= 3 attempts in 2 seconds) BEFORE hashing!
+	sm.mu.Lock()
+	act := sm.getActivityLocked(ip)
+	act.loginAttempts = pruneTimes(act.loginAttempts, now.Add(-2*time.Second))
+	act.loginAttempts = append(act.loginAttempts, now)
+	if len(act.loginAttempts) >= 3 {
+		ban := sm.blockIPLocked(ip, "Non-human rapid login pounding (>=3 attempts in 2s)", "/api/auth/login", now)
+		sm.mu.Unlock()
+		sm.LogAudit(AuditEvent{
+			Timestamp: now, Type: "ip_blocked", IP: ip, User: username,
+			Method: "POST", Path: "/api/auth/login", UserAgent: ua,
+			Details: ban.Reason,
+		})
+		return nil, errors.New("too many rapid login attempts — IP temporarily blocked")
+	}
+
+	acc, exists := sm.users[strings.ToLower(strings.TrimSpace(username))]
+	var saltHex, hashHex, realName, role string
+	if exists {
+		saltHex = acc.SaltHex
+		hashHex = acc.HashHex
+		realName = acc.Username
+		role = acc.Role
+	}
+	sm.mu.Unlock()
+
+	valid := false
+	if exists {
+		salt, err1 := hex.DecodeString(saltHex)
+		want, err2 := hex.DecodeString(hashHex)
+		if err1 == nil && err2 == nil {
+			got := pbkdf2SHA256([]byte(password), salt, pbkdf2Iterations, 32)
+			valid = subtle.ConstantTimeCompare(got, want) == 1
+		}
+	} else {
+		// Burn constant PBKDF2 time even for unknown usernames to thwart timing enumeration.
+		_ = pbkdf2SHA256([]byte(password), []byte("0123456789abcdef"), pbkdf2Iterations, 32)
+	}
+
+	if !valid {
+		sm.mu.Lock()
+		act := sm.getActivityLocked(ip)
+		act.loginFails = pruneTimes(act.loginFails, now.Add(-2*time.Minute))
+		act.loginFails = append(act.loginFails, now)
+		failCount := len(act.loginFails)
+		var ban *IPBan
+		if failCount >= 5 {
+			ban = sm.blockIPLocked(ip, fmt.Sprintf("Brute-force login failures (%d failed attempts in 2m)", failCount), "/api/auth/login", now)
+		}
+		sm.mu.Unlock()
+
+		sm.LogAudit(AuditEvent{
+			Timestamp: now, Type: "login_fail", IP: ip, User: username,
+			Method: "POST", Path: "/api/auth/login", UserAgent: ua,
+			Details: fmt.Sprintf("Invalid credentials (failures in 2m: %d)", failCount),
+		})
+		if ban != nil {
+			sm.LogAudit(AuditEvent{
+				Timestamp: now, Type: "ip_blocked", IP: ip, User: username,
+				Method: "POST", Path: "/api/auth/login", UserAgent: ua,
+				Details: ban.Reason,
+			})
+			return nil, errors.New("too many failed logins — IP temporarily blocked")
+		}
+		return nil, errors.New("invalid username or password")
+	}
+
+	token := randomBase64URL(32)
+	sess := &Session{
+		Token:     token,
+		Username:  realName,
+		Role:      role,
+		IP:        ip,
+		CreatedAt: now,
+		ExpiresAt: now.Add(sessionTTL),
+	}
+
+	sm.mu.Lock()
+	sm.sessions[token] = sess
+	if a, ok := sm.users[strings.ToLower(realName)]; ok {
+		a.LastLoginAt = now
+		_ = sm.saveUsersLocked()
+	}
+	// Clear fail counter on valid login
+	if act, ok := sm.activity[ip]; ok {
+		act.loginFails = nil
+	}
+	sm.mu.Unlock()
+
+	sm.LogAudit(AuditEvent{
+		Timestamp: now, Type: "login_ok", IP: ip, User: realName,
+		Method: "POST", Path: "/api/auth/login", UserAgent: ua,
+		Details: fmt.Sprintf("Signed in (%s)", role),
+	})
+	return sess, nil
+}
+
+func (sm *SecurityManager) SessionFromRequest(r *http.Request) *Session {
+	c, err := r.Cookie(sessionCookieName)
+	if err != nil || c.Value == "" {
+		return nil
+	}
+	now := time.Now().UTC()
+	sm.mu.RLock()
+	sess, ok := sm.sessions[c.Value]
+	sm.mu.RUnlock()
+	if !ok || now.After(sess.ExpiresAt) {
+		if ok {
+			sm.mu.Lock()
+			delete(sm.sessions, c.Value)
+			sm.mu.Unlock()
+		}
+		return nil
+	}
+	return sess
+}
+
+func (sm *SecurityManager) RevokeSession(token string) {
+	if token == "" {
+		return
+	}
+	sm.mu.Lock()
+	delete(sm.sessions, token)
+	sm.mu.Unlock()
+}
+
+// CheckRequest inspects incoming requests for banned IPs, common vulnerability scanner probes,
+// malicious User-Agents, SQLi/XSS/traversal payloads, and abnormal request-rate bursts.
+func (sm *SecurityManager) CheckRequest(r *http.Request) (blocked bool, reason string) {
+	ip := ClientIP(r)
+	now := time.Now().UTC()
+
+	// 1. Check active ban list
+	sm.mu.Lock()
+	if ban, ok := sm.bans[ip]; ok {
+		if now.Before(ban.ExpiresAt) {
+			sm.mu.Unlock()
+			return true, ban.Reason
+		}
+		delete(sm.bans, ip)
+	}
+	sm.mu.Unlock()
+
+	// 2. Common vulnerability scanner User-Agent & path/payload signatures
+	ua := r.UserAgent()
+	pathAndQuery := r.URL.Path
+	if r.URL.RawQuery != "" {
+		pathAndQuery += "?" + r.URL.RawQuery
+	}
+	if probeReason := detectVulnProbe(pathAndQuery, ua); probeReason != "" {
+		sm.mu.Lock()
+		ban := sm.blockIPLocked(ip, probeReason, r.URL.Path, now)
+		sm.mu.Unlock()
+		sm.LogAudit(AuditEvent{
+			Timestamp: now, Type: "vuln_probe", IP: ip,
+			Method: r.Method, Path: pathAndQuery, UserAgent: ua,
+			Details: fmt.Sprintf("Auto-blocked (%s): %s", time.Until(ban.ExpiresAt).Round(time.Second), probeReason),
+		})
+		return true, probeReason
+	}
+
+	// 3. Abnormal rapid non-SSE request flood (> 60 requests in 10 seconds -> likely automated scanner/fuzzer)
+	if !strings.HasSuffix(r.URL.Path, "/events") && r.URL.Path != "/api/audio.pcm" {
+		sm.mu.Lock()
+		act := sm.getActivityLocked(ip)
+		act.apiHits = pruneTimes(act.apiHits, now.Add(-10*time.Second))
+		act.apiHits = append(act.apiHits, now)
+		if len(act.apiHits) > 60 {
+			ban := sm.blockIPLocked(ip, "Automated request flooding (>60 reqs in 10s)", r.URL.Path, now)
+			sm.mu.Unlock()
+			sm.LogAudit(AuditEvent{
+				Timestamp: now, Type: "ip_blocked", IP: ip,
+				Method: r.Method, Path: r.URL.Path, UserAgent: ua,
+				Details: ban.Reason,
+			})
+			return true, ban.Reason
+		}
+		sm.mu.Unlock()
+	}
+
+	return false, ""
+}
+
+// RecordNotFound tracks 404 probes per IP and auto-blocks directory/path scanners (>= 8 distinct 404s in 60s).
+func (sm *SecurityManager) RecordNotFound(r *http.Request) {
+	ip := ClientIP(r)
+	now := time.Now().UTC()
+	sm.mu.Lock()
+	act := sm.getActivityLocked(ip)
+	if act.notFoundPaths == nil {
+		act.notFoundPaths = make(map[string]time.Time)
+	}
+	cutoff := now.Add(-60 * time.Second)
+	for p, ts := range act.notFoundPaths {
+		if ts.Before(cutoff) {
+			delete(act.notFoundPaths, p)
+		}
+	}
+	act.notFoundPaths[r.URL.Path] = now
+	distinct := len(act.notFoundPaths)
+	var ban *IPBan
+	if distinct >= 8 {
+		ban = sm.blockIPLocked(ip, fmt.Sprintf("Directory/path scanning detected (%d distinct 404s in 60s)", distinct), r.URL.Path, now)
+		act.notFoundPaths = nil
+	}
+	sm.mu.Unlock()
+
+	if ban != nil {
+		sm.LogAudit(AuditEvent{
+			Timestamp: now, Type: "ip_blocked", IP: ip,
+			Method: r.Method, Path: r.URL.Path, UserAgent: r.UserAgent(),
+			Details: ban.Reason,
+		})
+	}
+}
+
+// RecordPageVisit logs visitor hits (throttled per IP to once every 5 minutes to keep audit log clean).
+func (sm *SecurityManager) RecordPageVisit(r *http.Request, user string) {
+	ip := ClientIP(r)
+	now := time.Now().UTC()
+	sm.mu.Lock()
+	act := sm.getActivityLocked(ip)
+	shouldLog := act.lastVisitLog.IsZero() || now.Sub(act.lastVisitLog) >= 5*time.Minute
+	if shouldLog {
+		act.lastVisitLog = now
+	}
+	sm.mu.Unlock()
+	if shouldLog {
+		sm.LogAudit(AuditEvent{
+			Timestamp: now, Type: "visit", IP: ip, User: user,
+			Method: r.Method, Path: r.URL.Path, UserAgent: r.UserAgent(),
+			Details: "Visited Web Console",
+		})
+	}
+}
+
+func (sm *SecurityManager) getActivityLocked(ip string) *ipActivity {
+	act, ok := sm.activity[ip]
+	if !ok {
+		act = &ipActivity{}
+		sm.activity[ip] = act
+	}
+	return act
+}
+
+func (sm *SecurityManager) blockIPLocked(ip, reason, path string, now time.Time) *IPBan {
+	act := sm.getActivityLocked(ip)
+	act.offenseCount++
+	dur := 30 * time.Minute
+	if act.offenseCount == 2 {
+		dur = 2 * time.Hour
+	} else if act.offenseCount >= 3 {
+		dur = 24 * time.Hour
+	}
+	// Never lock loopback out for hours during local testing/admin work (cap at 60s).
+	if isLoopbackIP(ip) && dur > 60*time.Second {
+		dur = 60 * time.Second
+	}
+	ban := &IPBan{
+		IP:         ip,
+		Reason:     reason,
+		BlockedAt:  now,
+		ExpiresAt:  now.Add(dur),
+		OffenseNum: act.offenseCount,
+		LastPath:   path,
+	}
+	sm.bans[ip] = ban
+	return ban
+}
+
+func (sm *SecurityManager) ListBans() []IPBan {
+	now := time.Now().UTC()
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	out := make([]IPBan, 0, len(sm.bans))
+	for ip, b := range sm.bans {
+		if now.After(b.ExpiresAt) {
+			delete(sm.bans, ip)
+			continue
+		}
+		out = append(out, *b)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].BlockedAt.After(out[j].BlockedAt) })
+	return out
+}
+
+func (sm *SecurityManager) UnblockIP(ip, actor, actorIP string) bool {
+	sm.mu.Lock()
+	_, existed := sm.bans[ip]
+	delete(sm.bans, ip)
+	delete(sm.activity, ip)
+	sm.mu.Unlock()
+	if existed {
+		sm.LogAudit(AuditEvent{
+			Type: "ip_unblocked", IP: actorIP, User: actor,
+			Details: fmt.Sprintf("Manually unblocked IP %s", ip),
+		})
+	}
+	return existed
+}
+
+var vulnPathIndicators = []string{
+	"/.env", "/.git", "/.svn", "/.htaccess", "/.ds_store",
+	"/wp-admin", "/wp-login", "/wp-content", "/wp-includes", "/xmlrpc.php",
+	"/phpmyadmin", "/pma", "/adminer", "/cgi-bin/", "/actuator",
+	"/vendor/phpunit", "/boaform", "/hnap1", "/setup.cgi", "/shell",
+	"/etc/passwd", "../", "..\\", "%2e%2e", "<script", "union select",
+	"${jndi:", "/solr/", "/manager/html", "/config.php", "/backup.sql",
+	"/database.sql", "/.well-known/security.txt.bak", "/eval-stdin.php",
+}
+
+var scannerUAIndicators = []string{
+	"sqlmap", "nikto", "nmap", "masscan", "zgrab", "nuclei",
+	"gobuster", "dirbuster", "feroxbuster", "ffuf", "wpscan",
+	"acunetix", "nessus", "openvas", "metasploit", "hydra",
+	"burpsuite", "havij", "netsparker", "qualys", "censys",
+}
+
+func detectVulnProbe(pathAndQuery, ua string) string {
+	lowPath := strings.ToLower(pathAndQuery)
+	for _, sig := range vulnPathIndicators {
+		if strings.Contains(lowPath, sig) {
+			return fmt.Sprintf("Common vulnerability/exploit probe matched (%s)", sig)
+		}
+	}
+	lowUA := strings.ToLower(ua)
+	for _, sig := range scannerUAIndicators {
+		if strings.Contains(lowUA, sig) {
+			return fmt.Sprintf("Vulnerability scanner User-Agent blocked (%s)", sig)
+		}
+	}
+	return ""
+}
+
+// ClientIP extracts the remote IP address cleanly (stripping port; respects X-Forwarded-For only from loopback reverse proxies).
+func ClientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if isLoopbackIP(host) {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			first := strings.TrimSpace(strings.Split(xff, ",")[0])
+			if net.ParseIP(first) != nil {
+				return first
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" && net.ParseIP(xri) != nil {
+			return xri
+		}
+	}
+	return host
+}
+
+func isLoopbackIP(ipStr string) bool {
+	ip := net.ParseIP(ipStr)
+	return ip != nil && ip.IsLoopback()
+}
+
+// IsLocalOrPrivateIP returns true for loopback, RFC1918 LAN, or Tailscale CGNAT (100.64.0.0/10).
+// Used to safely allow first-run admin setup from local/LAN/Tailscale without a console token.
+func IsLocalOrPrivateIP(ipStr string) bool {
+	ip := net.ParseIP(ipStr)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		// Tailscale CGNAT range 100.64.0.0/10
+		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return true
+		}
+	}
+	return false
+}
+
+// DiffConfigs builds a concise human-readable list of changed settings for the Audit Log
+// while keeping voter passwords strictly redacted.
+func DiffConfigs(oldCfg, newCfg config.Config) string {
+	var diffs []string
+	add := func(field string, a, b any) {
+		sa, sb := fmt.Sprintf("%v", a), fmt.Sprintf("%v", b)
+		if sa != sb {
+			diffs = append(diffs, fmt.Sprintf("%s: %s -> %s", field, sa, sb))
+		}
+	}
+	add("sdr.backend", oldCfg.SDR.Backend, newCfg.SDR.Backend)
+	add("sdr.frequency_hz", oldCfg.SDR.FrequencyHz, newCfg.SDR.FrequencyHz)
+	add("sdr.sample_rate_hz", oldCfg.SDR.SampleRateHz, newCfg.SDR.SampleRateHz)
+	add("sdr.gain_mode", oldCfg.SDR.GainMode, newCfg.SDR.GainMode)
+	add("sdr.gain_db", fmt.Sprintf("%.1f", oldCfg.SDR.GainDB), fmt.Sprintf("%.1f", newCfg.SDR.GainDB))
+	add("sdr.gain_max_db", fmt.Sprintf("%.1f", oldCfg.SDR.GainMaxDB), fmt.Sprintf("%.1f", newCfg.SDR.GainMaxDB))
+	add("sdr.ppm", oldCfg.SDR.PPM, newCfg.SDR.PPM)
+	add("dsp.deemphasis", oldCfg.DSP.Deemphasis, newCfg.DSP.Deemphasis)
+	add("dsp.audio_gain", fmt.Sprintf("%.2f", oldCfg.DSP.AudioGain), fmt.Sprintf("%.2f", newCfg.DSP.AudioGain))
+	add("dsp.audio_agc", oldCfg.DSP.AudioAGC, newCfg.DSP.AudioAGC)
+	add("dsp.target_dev_hz", fmt.Sprintf("%.0f", oldCfg.DSP.TargetDevHz), fmt.Sprintf("%.0f", newCfg.DSP.TargetDevHz))
+	add("dsp.max_deviation_hz", fmt.Sprintf("%.0f", oldCfg.DSP.MaxDeviationHz), fmt.Sprintf("%.0f", newCfg.DSP.MaxDeviationHz))
+	add("squelch.mode", oldCfg.Squelch.Mode, newCfg.Squelch.Mode)
+	add("squelch.ctcss_hz", fmt.Sprintf("%.1f", oldCfg.Squelch.CTCSSHz), fmt.Sprintf("%.1f", newCfg.Squelch.CTCSSHz))
+	add("squelch.quieting_open_db", fmt.Sprintf("%.1f", oldCfg.Squelch.QuietingOpenDB), fmt.Sprintf("%.1f", newCfg.Squelch.QuietingOpenDB))
+	add("squelch.quieting_close_db", fmt.Sprintf("%.1f", oldCfg.Squelch.QuietingCloseDB), fmt.Sprintf("%.1f", newCfg.Squelch.QuietingCloseDB))
+	add("squelch.carrier_open_dbfs", fmt.Sprintf("%.1f", oldCfg.Squelch.CarrierOpenDBFS), fmt.Sprintf("%.1f", newCfg.Squelch.CarrierOpenDBFS))
+	add("voter.enabled", oldCfg.Voter.Enabled, newCfg.Voter.Enabled)
+	add("voter.host", oldCfg.Voter.Host, newCfg.Voter.Host)
+	add("voter.port", oldCfg.Voter.Port, newCfg.Voter.Port)
+	if oldCfg.Voter.ClientPassword != newCfg.Voter.ClientPassword {
+		diffs = append(diffs, "voter.client_password: [updated]")
+	}
+	if oldCfg.Voter.HostPassword != newCfg.Voter.HostPassword {
+		diffs = append(diffs, "voter.host_password: [updated]")
+	}
+	if len(diffs) == 0 {
+		return "no config field changes"
+	}
+	return strings.Join(diffs, "; ")
+}
+
+func pruneTimes(list []time.Time, cutoff time.Time) []time.Time {
+	out := list[:0]
+	for _, t := range list {
+		if t.After(cutoff) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// pbkdf2SHA256 implements RFC 2898 PBKDF2-HMAC-SHA256 using only Go stdlib (zero external deps).
+func pbkdf2SHA256(password, salt []byte, iter, keyLen int) []byte {
+	const hashLen = sha256.Size
+	numBlocks := (keyLen + hashLen - 1) / hashLen
+	dk := make([]byte, 0, numBlocks*hashLen)
+	var blockBuf [4]byte
+	for block := 1; block <= numBlocks; block++ {
+		mac := hmac.New(sha256.New, password)
+		mac.Write(salt)
+		binary.BigEndian.PutUint32(blockBuf[:], uint32(block))
+		mac.Write(blockBuf[:])
+		u := mac.Sum(nil)
+		t := make([]byte, hashLen)
+		copy(t, u)
+		for i := 1; i < iter; i++ {
+			mac.Reset()
+			mac.Write(u)
+			u = mac.Sum(u[:0])
+			for j := range t {
+				t[j] ^= u[j]
+			}
+		}
+		dk = append(dk, t...)
+	}
+	return dk[:keyLen]
+}
+
+func randomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func randomBase64URL(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}

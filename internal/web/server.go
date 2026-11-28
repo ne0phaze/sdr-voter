@@ -1,0 +1,1090 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/ne0phaze/sdr-voter/internal/config"
+	"github.com/ne0phaze/sdr-voter/internal/engine"
+	"github.com/ne0phaze/sdr-voter/internal/telemetry"
+)
+
+//go:embed static/index.html
+var staticFS embed.FS
+
+// Server exposes the responsive Web GUI, unprotected public signal+waterfall monitor,
+// password-protected operator/admin console, user accounts, scanner auto-ban, and audit log.
+type Server struct {
+	engine      *engine.Engine
+	listen      string
+	saveCfgPath string
+	sec         *SecurityManager
+	presetStore *PresetStore
+	httpSrv     *http.Server
+	listener    net.Listener
+}
+
+// SetConfigSavePath enables automatic persistence of sdr-voter.toml and custom presets
+// when settings are applied or saved via the Web GUI.
+func (s *Server) SetConfigSavePath(path string) {
+	s.saveCfgPath = path
+	if path != "" {
+		s.presetStore = NewPresetStore(filepath.Dir(path))
+	}
+}
+
+// EnableSecurity activates password authentication, multi-user accounts, scanner/brute-force
+// auto-blocking, and persistent JSONL audit logging stored in dataDir.
+func (s *Server) EnableSecurity(dataDir string) error {
+	sm, err := NewSecurityManager(dataDir)
+	if err != nil {
+		return err
+	}
+	s.sec = sm
+	if s.presetStore == nil {
+		s.presetStore = NewPresetStore(dataDir)
+	}
+	return nil
+}
+
+// Security returns the active SecurityManager (nil if security was not enabled).
+func (s *Server) Security() *SecurityManager {
+	return s.sec
+}
+
+func NewServer(eng *engine.Engine, listenAddr string) *Server {
+	if listenAddr == "" {
+		listenAddr = "127.0.0.1:8080"
+	}
+	s := &Server{
+		engine:      eng,
+		listen:      listenAddr,
+		presetStore: NewPresetStore(""),
+	}
+	mux := http.NewServeMux()
+	// Public read-only endpoints (signal stats + SDR waterfall + auth handshake)
+	mux.HandleFunc("/", s.handleIndex)
+	mux.HandleFunc("/api/public/state", s.handlePublicState)
+	mux.HandleFunc("/api/public/events", s.handlePublicEvents)
+	mux.HandleFunc("/api/auth/status", s.handleAuthStatus)
+	mux.HandleFunc("/api/auth/bootstrap", s.handleAuthBootstrap)
+	mux.HandleFunc("/api/auth/login", s.handleAuthLogin)
+	mux.HandleFunc("/api/auth/logout", s.handleAuthLogout)
+
+	// Operator/Admin protected endpoints
+	mux.HandleFunc("/api/presets", s.requireAuth(s.handlePresets))
+	mux.HandleFunc("/api/presets/custom", s.requireAuth(s.handleCustomPresets))
+	mux.HandleFunc("/api/repeaters/search", s.requireAuth(s.handleRepeaterSearch))
+	mux.HandleFunc("/api/state", s.requireAuth(s.handleState))
+	mux.HandleFunc("/api/start", s.requireAuth(s.handleStart))
+	mux.HandleFunc("/api/stop", s.requireAuth(s.handleStop))
+	mux.HandleFunc("/api/events", s.requireAuth(s.handleEvents))
+	mux.HandleFunc("/api/audio.pcm", s.requireAuth(s.handleAudioPCM))
+	mux.HandleFunc("/api/capture/start", s.requireAuth(s.handleCaptureStart))
+	mux.HandleFunc("/api/capture/stop", s.requireAuth(s.handleCaptureStop))
+	mux.HandleFunc("/api/capture/auto", s.requireAuth(s.handleCaptureAuto))
+	mux.HandleFunc("/api/capture/parrot", s.requireAuth(s.handleCaptureParrot))
+	mux.HandleFunc("/api/capture/play-voter", s.requireAuth(s.handlePlayOverVoter))
+	mux.HandleFunc("/api/capture/stop-voter", s.requireAuth(s.handleStopVoterPlay))
+	mux.HandleFunc("/api/capture.wav", s.requireAuth(s.handleCaptureWAV))
+	mux.HandleFunc("/api/iq/start", s.requireAuth(s.handleIQStart))
+	mux.HandleFunc("/api/iq/stop", s.requireAuth(s.handleIQStop))
+	mux.HandleFunc("/api/capture.cu8", s.requireAuth(s.handleCaptureIQ))
+	mux.HandleFunc("/api/diagnostics.json", s.requireAuth(s.handleDiagnosticsJSON))
+	mux.HandleFunc("/api/config.toml", s.requireAuth(s.handleConfigTOML))
+	mux.HandleFunc("/api/config/import", s.requireAuth(s.handleConfigImport))
+	mux.HandleFunc("/api/config/reset-defaults", s.requireAuth(s.handleResetDefaults))
+	mux.HandleFunc("/api/gain", s.requireAuth(s.handleLiveGain))
+	mux.HandleFunc("/api/rf/calibrate", s.requireAuth(s.handleRFCalibrate))
+	mux.HandleFunc("/api/rf/calibrate-live", s.requireAuth(s.handleRFCalibrateLive))
+
+	// Admin-only security, user management & audit log endpoints
+	mux.HandleFunc("/api/admin/users", s.requireAdmin(s.handleAdminUsers))
+	mux.HandleFunc("/api/admin/users/password", s.requireAdmin(s.handleAdminUserPassword))
+	mux.HandleFunc("/api/admin/audit", s.requireAdmin(s.handleAdminAudit))
+	mux.HandleFunc("/api/admin/audit.jsonl", s.requireAdmin(s.handleAdminAuditDownload))
+	mux.HandleFunc("/api/admin/bans", s.requireAdmin(s.handleAdminBans))
+	mux.HandleFunc("/api/admin/bans/unblock", s.requireAdmin(s.handleAdminUnblock))
+
+	s.httpSrv = &http.Server{
+		Handler:           s.securityMiddleware(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	return s
+}
+
+func (s *Server) Start() (string, error) {
+	ln, err := net.Listen("tcp", s.listen)
+	if err != nil {
+		return "", fmt.Errorf("web listen %q: %w", s.listen, err)
+	}
+	s.listener = ln
+	go func() {
+		_ = s.httpSrv.Serve(ln)
+	}()
+
+	addr := ln.Addr().String()
+	host, port, err := net.SplitHostPort(addr)
+	if err == nil && (host == "" || host == "0.0.0.0" || host == "::") {
+		addr = net.JoinHostPort("127.0.0.1", port)
+	}
+	return "http://" + addr, nil
+}
+
+// BoundAddr returns the actual TCP socket address bound by the Web server (e.g. 0.0.0.0:8080 or 127.0.0.1:8080).
+func (s *Server) BoundAddr() string {
+	if s.listener == nil {
+		return s.listen
+	}
+	return s.listener.Addr().String()
+}
+
+func (s *Server) Shutdown(ctx context.Context) error {
+	return s.httpSrv.Shutdown(ctx)
+}
+
+func (s *Server) securityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:;")
+
+		if s.sec != nil {
+			if blocked, reason := s.sec.CheckRequest(r); blocked {
+				writeJSON(w, http.StatusForbidden, map[string]string{
+					"error":  "Access temporarily blocked by security guard",
+					"reason": reason,
+				})
+				return
+			}
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) currentActor(r *http.Request) (user, role, ip string) {
+	ip = ClientIP(r)
+	if s.sec == nil {
+		return "local", "admin", ip
+	}
+	if sess := s.sec.SessionFromRequest(r); sess != nil {
+		return sess.Username, sess.Role, ip
+	}
+	return "", "", ip
+}
+
+func (s *Server) audit(r *http.Request, evType, details string) {
+	if s.sec == nil {
+		return
+	}
+	user, _, ip := s.currentActor(r)
+	s.sec.LogAudit(AuditEvent{
+		Type:      evType,
+		IP:        ip,
+		User:      user,
+		Method:    r.Method,
+		Path:      r.URL.Path,
+		UserAgent: r.UserAgent(),
+		Details:   details,
+	})
+}
+
+func (s *Server) requireAuth(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.sec == nil {
+			h(w, r)
+			return
+		}
+		if s.sec.SessionFromRequest(r) == nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error":          "authentication required",
+				"setup_required": !s.sec.HasUsers(),
+			})
+			return
+		}
+		h(w, r)
+	}
+}
+
+func (s *Server) requireAdmin(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.sec == nil {
+			h(w, r)
+			return
+		}
+		sess := s.sec.SessionFromRequest(r)
+		if sess == nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error":          "authentication required",
+				"setup_required": !s.sec.HasUsers(),
+			})
+			return
+		}
+		if sess.Role != "admin" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin privileges required"})
+			return
+		}
+		h(w, r)
+	}
+}
+
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		if s.sec != nil {
+			s.sec.RecordNotFound(r)
+		}
+		http.NotFound(w, r)
+		return
+	}
+	if s.sec != nil {
+		user, _, _ := s.currentActor(r)
+		s.sec.RecordPageVisit(r, user)
+	}
+	data, err := fs.ReadFile(staticFS, "static/index.html")
+	if err != nil {
+		http.Error(w, "ui asset missing", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(data)
+}
+
+// PublicState is served on the unprotected dashboard: live signal stats + SDR waterfall ONLY.
+// Never includes config secrets, passwords, internal voter host/IPs, or control endpoints.
+type PublicVoterSummary struct {
+	Enabled         bool   `json:"enabled"`
+	Authenticated   bool   `json:"authenticated"`
+	AudioFramesSent uint64 `json:"audio_frames_sent"`
+}
+
+type PublicState struct {
+	Version      string             `json:"version"`
+	OS           string             `json:"os"`
+	Arch         string             `json:"arch"`
+	Running      bool               `json:"running"`
+	FrequencyHz  int64              `json:"frequency_hz"`
+	CTCSSHz      float64            `json:"ctcss_hz"`
+	SquelchMode  string             `json:"squelch_mode"`
+	Voter        PublicVoterSummary `json:"voter"`
+	Latest       telemetry.Snapshot `json:"latest"`
+	HasTelemetry bool               `json:"has_telemetry"`
+}
+
+func (s *Server) buildPublicState() PublicState {
+	st := s.engine.State()
+	cfg := s.engine.Config()
+	return PublicState{
+		Version:     st.Version,
+		OS:          st.OS,
+		Arch:        st.Arch,
+		Running:     st.Running,
+		FrequencyHz: cfg.SDR.FrequencyHz,
+		CTCSSHz:     cfg.Squelch.CTCSSHz,
+		SquelchMode: cfg.Squelch.Mode,
+		Voter: PublicVoterSummary{
+			Enabled:         st.Voter.Enabled,
+			Authenticated:   st.Voter.Authenticated,
+			AudioFramesSent: st.Voter.AudioFramesSent,
+		},
+		Latest:       st.Latest,
+		HasTelemetry: st.HasTelemetry,
+	}
+}
+
+func (s *Server) handlePublicState(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.buildPublicState())
+}
+
+func (s *Server) handlePublicEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	send := func() {
+		payload, err := json.Marshal(s.buildPublicState())
+		if err != nil {
+			return
+		}
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+		flusher.Flush()
+	}
+
+	send()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			send()
+		}
+	}
+}
+
+func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	if s.sec == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"auth_enabled":   false,
+			"authenticated":  true,
+			"setup_required": false,
+			"username":       "local",
+			"role":           "admin",
+		})
+		return
+	}
+	sess := s.sec.SessionFromRequest(r)
+	ip := ClientIP(r)
+	resp := map[string]any{
+		"auth_enabled":    true,
+		"authenticated":   sess != nil,
+		"setup_required":  !s.sec.HasUsers(),
+		"is_local_client": IsLocalOrPrivateIP(ip),
+	}
+	if sess != nil {
+		resp["username"] = sess.Username
+		resp["role"] = sess.Role
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleAuthBootstrap(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.sec == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "security is not enabled"})
+		return
+	}
+	if s.sec.HasUsers() {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "initial admin account already exists"})
+		return
+	}
+	var req struct {
+		Username   string `json:"username"`
+		Password   string `json:"password"`
+		SetupToken string `json:"setup_token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	ip := ClientIP(r)
+	if !IsLocalOrPrivateIP(ip) && strings.TrimSpace(req.SetupToken) != s.sec.SetupToken() {
+		s.sec.LogAudit(AuditEvent{
+			Type: "login_fail", IP: ip, User: req.Username, Method: r.Method, Path: r.URL.Path,
+			UserAgent: r.UserAgent(), Details: "Blocked remote first-admin bootstrap without valid setup_token",
+		})
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "remote initial admin setup requires the one-time Setup Token printed in sdr-voter server logs (or open from localhost/LAN/Tailscale)",
+		})
+		return
+	}
+
+	u, err := s.sec.CreateUser(req.Username, req.Password, "admin", "bootstrap")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.sec.LogAudit(AuditEvent{
+		Type: "user_created", IP: ip, User: u.Username, Method: r.Method, Path: r.URL.Path,
+		UserAgent: r.UserAgent(), Details: fmt.Sprintf("Created initial admin account %q", u.Username),
+	})
+	sess, err := s.sec.Authenticate(ip, r.UserAgent(), req.Username, req.Password)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	setSessionCookie(w, r, sess)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated": true,
+		"username":      sess.Username,
+		"role":          sess.Role,
+	})
+}
+
+func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.sec == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "username": "local", "role": "admin"})
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	sess, err := s.sec.Authenticate(ClientIP(r), r.UserAgent(), req.Username, req.Password)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+		return
+	}
+	setSessionCookie(w, r, sess)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated": true,
+		"username":      sess.Username,
+		"role":          sess.Role,
+	})
+}
+
+func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.sec != nil {
+		if c, err := r.Cookie(sessionCookieName); err == nil {
+			s.audit(r, "logout", "Signed out")
+			s.sec.RevokeSession(c.Value)
+		}
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
+	writeJSON(w, http.StatusOK, map[string]bool{"authenticated": false})
+}
+
+func setSessionCookie(w http.ResponseWriter, r *http.Request, sess *Session) {
+	isHTTPS := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    sess.Token,
+		Path:     "/",
+		Expires:  sess.ExpiresAt,
+		HttpOnly: true,
+		Secure:   isHTTPS,
+		SameSite: http.SameSiteStrictMode,
+	})
+}
+
+func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
+	if s.sec == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "security not enabled"})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"users": s.sec.ListUsers()})
+	case http.MethodPost:
+		var req struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+			Role     string `json:"role"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
+		actor, _, _ := s.currentActor(r)
+		u, err := s.sec.CreateUser(req.Username, req.Password, req.Role, actor)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		s.audit(r, "user_created", fmt.Sprintf("Created user %q (role=%s)", u.Username, u.Role))
+		writeJSON(w, http.StatusOK, map[string]any{"user": u, "users": s.sec.ListUsers()})
+	case http.MethodDelete:
+		username := r.URL.Query().Get("username")
+		if err := s.sec.DeleteUser(username); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		s.audit(r, "user_deleted", fmt.Sprintf("Deleted user %q", username))
+		writeJSON(w, http.StatusOK, map[string]any{"users": s.sec.ListUsers()})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminUserPassword(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.sec == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "security not enabled"})
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if err := s.sec.UpdatePassword(req.Username, req.Password); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(r, "password_changed", fmt.Sprintf("Updated password for user %q", req.Username))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAdminAudit(w http.ResponseWriter, r *http.Request) {
+	if s.sec == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"events": []AuditEvent{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": s.sec.AuditEvents(250)})
+}
+
+func (s *Server) handleAdminAuditDownload(w http.ResponseWriter, r *http.Request) {
+	if s.sec == nil {
+		http.Error(w, "security not enabled", http.StatusNotFound)
+		return
+	}
+	events := s.sec.AuditEvents(maxAuditEntries)
+	var buf bytes.Buffer
+	for _, ev := range events {
+		if b, err := json.Marshal(ev); err == nil {
+			buf.Write(b)
+			buf.WriteByte('\n')
+		}
+	}
+	name := fmt.Sprintf("sdr-voter-audit-%s.jsonl", time.Now().UTC().Format("20060102-150405"))
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+	_, _ = w.Write(buf.Bytes())
+}
+
+func (s *Server) handleAdminBans(w http.ResponseWriter, r *http.Request) {
+	if s.sec == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"bans": []IPBan{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bans": s.sec.ListBans()})
+}
+
+func (s *Server) handleAdminUnblock(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.sec == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"bans": []IPBan{}})
+		return
+	}
+	var req struct {
+		IP string `json:"ip"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	actor, _, actorIP := s.currentActor(r)
+	s.sec.UnblockIP(strings.TrimSpace(req.IP), actor, actorIP)
+	writeJSON(w, http.StatusOK, map[string]any{"bans": s.sec.ListBans()})
+}
+
+func (s *Server) handlePresets(w http.ResponseWriter, r *http.Request) {
+	var custom []FrequencyPreset
+	if s.presetStore != nil {
+		custom = s.presetStore.List()
+	}
+	writeJSON(w, http.StatusOK, BuildPresetsResponse(custom))
+}
+
+func (s *Server) handleCustomPresets(w http.ResponseWriter, r *http.Request) {
+	if s.presetStore == nil {
+		s.presetStore = NewPresetStore("")
+	}
+	switch r.Method {
+	case http.MethodPost:
+		var req FrequencyPreset
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
+		saved, err := s.presetStore.Add(req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		s.audit(r, "config_changed", fmt.Sprintf("Saved custom preset %q (%.4f MHz, PL %.1f Hz)", saved.Label, float64(saved.FrequencyHz)/1e6, saved.CTCSSHz))
+		writeJSON(w, http.StatusOK, BuildPresetsResponse(s.presetStore.List()))
+	case http.MethodDelete:
+		id := r.URL.Query().Get("id")
+		if err := s.presetStore.Delete(id); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		s.audit(r, "config_changed", fmt.Sprintf("Deleted custom preset %q", id))
+		writeJSON(w, http.StatusOK, BuildPresetsResponse(s.presetStore.List()))
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleRepeaterSearch(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q")
+	st := r.URL.Query().Get("state")
+	band := r.URL.Query().Get("band")
+	aslOnly := r.URL.Query().Get("asl") == "1"
+	res := SearchBundledRepeaters(q, st, band, aslOnly, 60)
+	writeJSON(w, http.StatusOK, res)
+}
+
+type stateResponse struct {
+	State      engine.StateSnapshot `json:"state"`
+	Config     config.Config        `json:"config"`
+	ConfigPath string               `json:"config_path,omitempty"`
+}
+
+func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
+	cfg := s.engine.Config()
+	writeJSON(w, http.StatusOK, stateResponse{
+		State:      s.engine.State(),
+		Config:     cfg,
+		ConfigPath: s.saveCfgPath,
+	})
+}
+
+func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Config *config.Config `json:"config"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("invalid json: %v", err)})
+		return
+	}
+	oldCfg := s.engine.Config()
+	cfg := oldCfg
+	if req.Config != nil {
+		cfg = *req.Config
+	}
+	if err := s.engine.Start(cfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if s.saveCfgPath != "" {
+		_ = config.SaveFile(s.saveCfgPath, cfg, true)
+	}
+	diff := DiffConfigs(oldCfg, cfg)
+	s.audit(r, "config_changed", fmt.Sprintf("Applied & started receiver (%s)", diff))
+	writeJSON(w, http.StatusOK, stateResponse{
+		State:      s.engine.State(),
+		Config:     s.engine.Config(),
+		ConfigPath: s.saveCfgPath,
+	})
+}
+
+func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.engine.Stop()
+	s.audit(r, "receiver_stopped", "Stopped receiver")
+	writeJSON(w, http.StatusOK, stateResponse{
+		State:  s.engine.State(),
+		Config: s.engine.Config(),
+	})
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	send := func() {
+		payload, err := json.Marshal(s.engine.State())
+		if err != nil {
+			return
+		}
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+		flusher.Flush()
+	}
+
+	send()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			send()
+		}
+	}
+}
+
+func (s *Server) handleAudioPCM(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Audio-Sample-Rate", "8000")
+	w.Header().Set("X-Audio-Format", "s16le")
+
+	ch, unsub := s.engine.SubscribeAudio(32)
+	defer unsub()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case chunk, ok := <-ch:
+			if !ok {
+				return
+			}
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+func (s *Server) handleCaptureStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.engine.StartRecording()
+	writeJSON(w, http.StatusOK, s.engine.State())
+}
+
+func (s *Server) handleCaptureStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.engine.StopRecording()
+	writeJSON(w, http.StatusOK, s.engine.State())
+}
+
+func (s *Server) handleCaptureAuto(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("invalid json: %v", err)})
+		return
+	}
+	s.engine.SetAutoRecord(req.Enabled)
+	writeJSON(w, http.StatusOK, s.engine.State())
+}
+
+func (s *Server) handleCaptureParrot(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("invalid json: %v", err)})
+		return
+	}
+	s.engine.SetAutoParrot(req.Enabled)
+	s.audit(r, "config_changed", fmt.Sprintf("auto_parrot = %t", req.Enabled))
+	writeJSON(w, http.StatusOK, s.engine.State())
+}
+
+func (s *Server) handlePlayOverVoter(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := s.engine.PlayRecordedOverVoter(0); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(r, "repeater_tx", "Sent recorded audio clip over AllStarLink chan_voter")
+	writeJSON(w, http.StatusOK, s.engine.State())
+}
+
+func (s *Server) handleStopVoterPlay(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.engine.StopVoterPlayback()
+	writeJSON(w, http.StatusOK, s.engine.State())
+}
+
+func (s *Server) handleCaptureWAV(w http.ResponseWriter, r *http.Request) {
+	wav, err := s.engine.RecordedWAV()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	name := fmt.Sprintf("sdr-voter-audio-%s.wav", time.Now().UTC().Format("20060102-150405"))
+	w.Header().Set("Content-Type", "audio/wav")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Query().Get("download") == "1" {
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+	}
+	http.ServeContent(w, r, name, time.Now().UTC(), bytes.NewReader(wav))
+}
+
+func (s *Server) handleIQStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.engine.StartIQRecording()
+	writeJSON(w, http.StatusOK, s.engine.State())
+}
+
+func (s *Server) handleIQStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.engine.StopIQRecording()
+	writeJSON(w, http.StatusOK, s.engine.State())
+}
+
+func (s *Server) handleCaptureIQ(w http.ResponseWriter, r *http.Request) {
+	data, rate, freq, err := s.engine.RecordedIQ()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	name := fmt.Sprintf("sdr-voter-iq-%dHz-%dsps-%s.cu8", freq, rate, time.Now().UTC().Format("20060102-150405"))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleDiagnosticsJSON(w http.ResponseWriter, r *http.Request) {
+	data, err := s.engine.ExportDiagnosticJSON()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	name := fmt.Sprintf("sdr-voter-diag-%s.json", time.Now().UTC().Format("20060102-150405"))
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleConfigTOML(w http.ResponseWriter, r *http.Request) {
+	cfg := s.engine.Config()
+	includeSecrets := r.URL.Query().Get("include_secrets") == "1"
+	toml := config.FormatTOML(cfg, includeSecrets)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="sdr-voter.toml"`)
+	_, _ = w.Write([]byte(toml))
+}
+
+func (s *Server) handleConfigImport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 256*1024))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("read body: %v", err)})
+		return
+	}
+	tomlText := string(raw)
+	if strings.HasPrefix(strings.TrimSpace(tomlText), "{") {
+		var req struct {
+			TOML string `json:"toml"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("invalid json: %v", err)})
+			return
+		}
+		tomlText = req.TOML
+	}
+	if strings.TrimSpace(tomlText) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "empty TOML configuration"})
+		return
+	}
+
+	cur := s.engine.Config()
+	parsed, err := config.ParseTOML(strings.NewReader(tomlText), "import.toml", config.Default())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	parsed.Telemetry.WebEnabled = cur.Telemetry.WebEnabled
+	if parsed.Telemetry.WebListen == "" {
+		parsed.Telemetry.WebListen = cur.Telemetry.WebListen
+	}
+	if parsed.Voter.ClientPassword == "" && cur.Voter.ClientPassword != "" && parsed.Voter.Host == cur.Voter.Host {
+		parsed.Voter.ClientPassword = cur.Voter.ClientPassword
+	}
+	if parsed.Voter.HostPassword == "" && cur.Voter.HostPassword != "" && parsed.Voter.Host == cur.Voter.Host {
+		parsed.Voter.HostPassword = cur.Voter.HostPassword
+	}
+
+	s.engine.SetConfig(parsed)
+	if s.saveCfgPath != "" {
+		_ = config.SaveFile(s.saveCfgPath, parsed, true)
+	}
+	s.audit(r, "config_changed", fmt.Sprintf("Imported TOML config (%s)", DiffConfigs(cur, parsed)))
+	writeJSON(w, http.StatusOK, stateResponse{
+		State:      s.engine.State(),
+		Config:     parsed,
+		ConfigPath: s.saveCfgPath,
+	})
+}
+
+func (s *Server) handleResetDefaults(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	oldCfg := s.engine.Config()
+	wasRunning := s.engine.State().Running
+	resetCfg := config.ResetTuningDefaults(oldCfg)
+	if wasRunning {
+		if err := s.engine.Start(resetCfg); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	} else {
+		s.engine.SetConfig(resetCfg)
+	}
+	if s.saveCfgPath != "" {
+		_ = config.SaveFile(s.saveCfgPath, resetCfg, true)
+	}
+	s.audit(r, "defaults_reset", fmt.Sprintf("Reset RF/Audio/Squelch defaults (%s)", DiffConfigs(oldCfg, resetCfg)))
+	writeJSON(w, http.StatusOK, stateResponse{
+		State:      s.engine.State(),
+		Config:     s.engine.Config(),
+		ConfigPath: s.saveCfgPath,
+	})
+}
+
+func (s *Server) handleLiveGain(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		GainMode  string  `json:"gain_mode"`
+		GainDB    float64 `json:"gain_db"`
+		GainMaxDB float64 `json:"gain_max_db"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("invalid json: %v", err)})
+		return
+	}
+	oldCfg := s.engine.Config()
+	cfg, err := s.engine.SetLiveGain(req.GainMode, req.GainDB, req.GainMaxDB)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if s.saveCfgPath != "" {
+		_ = config.SaveFile(s.saveCfgPath, cfg, true)
+	}
+	s.audit(r, "gain_changed", DiffConfigs(oldCfg, cfg))
+	writeJSON(w, http.StatusOK, stateResponse{
+		State:      s.engine.State(),
+		Config:     cfg,
+		ConfigPath: s.saveCfgPath,
+	})
+}
+
+func (s *Server) handleRFCalibrate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	oldCfg := s.engine.Config()
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	baseline, cfg, err := s.engine.CalibrateRFBaseline(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if s.saveCfgPath != "" {
+		_ = config.SaveFile(s.saveCfgPath, cfg, true)
+	}
+	s.audit(r, "gain_changed", fmt.Sprintf("Idle RF calibration (%s)", DiffConfigs(oldCfg, cfg)))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"baseline":    baseline,
+		"state":       s.engine.State(),
+		"config":      cfg,
+		"config_path": s.saveCfgPath,
+	})
+}
+
+func (s *Server) handleRFCalibrateLive(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	oldCfg := s.engine.Config()
+	ctx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
+	defer cancel()
+	result, cfg, err := s.engine.CalibrateLiveSignal(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if s.saveCfgPath != "" {
+		_ = config.SaveFile(s.saveCfgPath, cfg, true)
+	}
+	s.audit(r, "gain_changed", fmt.Sprintf("Live signal calibration (%s)", DiffConfigs(oldCfg, cfg)))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"live_calibration": result,
+		"state":            s.engine.State(),
+		"config":           cfg,
+		"config_path":      s.saveCfgPath,
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

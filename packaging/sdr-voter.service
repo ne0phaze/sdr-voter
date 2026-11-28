@@ -1,0 +1,16 @@
+[Unit]
+Description=sdr-voter Software-Defined AllStarLink (chan_voter) Receiver
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sdr-voter --config /etc/sdr-voter/sdr-voter.toml --no-browser
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

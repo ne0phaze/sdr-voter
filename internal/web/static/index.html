@@ -1,0 +1,1531 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>sdr-voter — Live SDR Waterfall &amp; AllStarLink Voter Console</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --panel: #131a26;
+    --panel-alt: #1a2333;
+    --border: #263247;
+    --text: #e6edf5;
+    --muted: #8b9bb4;
+    --accent: #38bdf8;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+    --canvas-bg: #06090f;
+    --grid: #182233;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  [data-theme="phosphor"] {
+    --bg: #040a06;
+    --panel: #09140d;
+    --panel-alt: #0f2116;
+    --border: #1d422c;
+    --text: #d1fae5;
+    --muted: #6ee7b7;
+    --accent: #22c55e;
+    --ok: #4ade80;
+    --warn: #facc15;
+    --err: #f87171;
+    --canvas-bg: #020603;
+    --grid: #112b1b;
+  }
+  [data-theme="amber"] {
+    --bg: #100c07;
+    --panel: #1a140d;
+    --panel-alt: #261d13;
+    --border: #473623;
+    --text: #fef3c7;
+    --muted: #d6b280;
+    --accent: #f59e0b;
+    --ok: #84cc16;
+    --warn: #fbbf24;
+    --err: #ef4444;
+    --canvas-bg: #0a0704;
+    --grid: #2c2114;
+  }
+  [data-theme="daylight"] {
+    --bg: #f1f5f9;
+    --panel: #ffffff;
+    --panel-alt: #e2e8f0;
+    --border: #cbd5e1;
+    --text: #0f172a;
+    --muted: #475569;
+    --accent: #0284c7;
+    --ok: #16a34a;
+    --warn: #d97706;
+    --err: #dc2626;
+    --canvas-bg: #0f172a;
+    --grid: #1e293b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; line-height: 1.45; min-height: 100vh; }
+
+  header {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px clamp(12px, 2.5vw, 24px);
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .brand h1 { margin: 0; font-size: clamp(1rem, 2.2vw, 1.25rem); font-family: var(--mono); letter-spacing: 0.02em; }
+  .brand span { color: var(--muted); font-size: 0.8rem; }
+  .status-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 9px; border-radius: 999px;
+    font-size: 0.74rem; font-weight: 600; font-family: var(--mono);
+    background: var(--panel-alt); border: 1px solid var(--border); color: var(--muted);
+  }
+  .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .pill.on { color: #d1fae5; border-color: #166534; background: #052e16; }
+  .pill.on .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .pill.warn { color: #fef3c7; border-color: #92400e; background: #451a03; }
+  .pill.warn .dot { background: var(--warn); }
+  .pill.err { color: #fee2e2; border-color: #991b1b; background: #450a0a; }
+  .pill.err .dot { background: var(--err); }
+
+  .nav-bar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    max-width: 1440px; margin: 0 auto; padding: 10px clamp(12px, 2.5vw, 24px) 0;
+  }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tab-btn {
+    padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--panel); color: var(--muted); font-weight: 600; font-size: 0.84rem; cursor: pointer;
+  }
+  .tab-btn.active { background: #0284c7; border-color: var(--accent); color: #fff; }
+  .auth-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .wrap { max-width: 1440px; margin: 0 auto; padding: 14px clamp(12px, 2.5vw, 24px) 44px; }
+  .grid-main { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 16px; }
+  .grid-cfg { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 16px; }
+  @media (max-width: 1024px) {
+    .grid-main, .grid-cfg { grid-template-columns: 1fr; }
+  }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: clamp(12px, 2vw, 18px); min-width: 0;
+  }
+  .card h2 {
+    margin: 0 0 12px; font-size: 0.9rem; text-transform: uppercase;
+    letter-spacing: 0.06em; color: var(--accent);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .stack { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 640px) {
+    .grid2, .grid3 { grid-template-columns: 1fr; }
+    .metrics { grid-template-columns: 1fr !important; }
+    .tab-btn { flex: 1 1 auto; text-align: center; }
+  }
+
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 0.78rem; color: var(--muted); min-width: 0; }
+  label.inline { flex-direction: row; align-items: center; gap: 8px; color: var(--text); font-size: 0.84rem; cursor: pointer; }
+  input, select {
+    width: 100%; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text); font-size: 0.88rem; font-family: var(--mono); min-height: 36px;
+  }
+  input[type="checkbox"] { width: auto; min-height: auto; accent-color: var(--accent); }
+  input:focus, select:focus { outline: none; border-color: var(--accent); }
+
+  .hint { font-size: 0.76rem; color: var(--muted); margin-top: 4px; }
+  .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  button, a.btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 8px 13px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--panel-alt); color: var(--text); font-size: 0.83rem; font-weight: 600;
+    cursor: pointer; text-decoration: none; min-height: 36px;
+  }
+  button:hover, a.btn:hover { border-color: var(--accent); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  button.primary:hover { background: #0369a1; }
+  button.danger { background: #7f1d1d; border-color: #ef4444; color: #fee2e2; }
+  button.danger:hover { background: #991b1b; }
+  button.recording { background: #991b1b; border-color: #f87171; color: #fff; animation: pulse 1.2s infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.65; } }
+
+  .meter-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 11px 13px; margin-bottom: 12px; }
+  .meter-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; gap: 8px; }
+  .rssi-big { font-family: var(--mono); font-size: clamp(1.4rem, 3vw, 2rem); font-weight: 700; color: var(--text); }
+  .bar-track { height: 15px; background: #070a10; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+  .bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #ef4444 0%, #f59e0b 35%, #22c55e 75%, #38bdf8 100%); transition: width 80ms linear; }
+  .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .metric { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; min-width: 0; }
+  .metric .k { font-size: 0.7rem; text-transform: uppercase; color: var(--muted); letter-spacing: 0.05em; }
+  .metric .v { font-family: var(--mono); font-size: clamp(0.86rem, 1.5vw, 1.04rem); font-weight: 600; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  canvas.fluid { width: 100%; display: block; background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 8px; }
+  .manual-prose h3 { margin: 14px 0 6px; color: var(--accent); font-size: 0.95rem; }
+  .manual-prose h3:first-child { margin-top: 0; }
+  .manual-prose p, .manual-prose li { font-size: 0.86rem; color: var(--text); }
+  .manual-prose ul { margin: 6px 0 10px 18px; padding: 0; }
+  .manual-prose code { font-family: var(--mono); background: var(--bg); padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); font-size: 0.8rem; }
+  #specCanvas { height: 110px; border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom: none; }
+  #wfCanvas { height: clamp(180px, 28vh, 280px); border-top-left-radius: 0; border-top-right-radius: 0; }
+  #sparkCanvas { height: 120px; }
+
+  .error-banner {
+    display: none; max-width: 1440px; margin: 10px auto 0; padding: 10px 14px; border-radius: 8px;
+    background: #450a0a; border: 1px solid #991b1b; color: #fecaca; font-family: var(--mono); font-size: 0.82rem;
+  }
+  .hidden { display: none !important; }
+  hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+
+  .rpt-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .rpt-search-grid { display: grid; grid-template-columns: 1fr 85px 80px; gap: 8px; align-items: end; }
+  @media (max-width: 560px) { .rpt-search-grid { grid-template-columns: 1fr 1fr; } .rpt-search-grid > :first-child { grid-column: 1 / -1; } }
+  .rpt-list { margin-top: 8px; max-height: 185px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+  .rpt-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; border-radius: 6px; background: var(--panel); border: 1px solid var(--border); font-size: 0.8rem; }
+  .rpt-meta { display: flex; flex-direction: column; gap: 2px; min-width: 160px; flex: 1; }
+  .rpt-title { font-family: var(--mono); font-weight: 700; color: var(--text); }
+  .rpt-sub { font-family: var(--mono); font-size: 0.73rem; color: var(--muted); }
+  .rpt-btns { display: flex; gap: 5px; }
+  .rpt-btns button { padding: 4px 8px; font-size: 0.74rem; min-height: 30px; }
+
+  .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+  table { width: 100%; border-collapse: collapse; font-size: 0.78rem; font-family: var(--mono); }
+  th, td { padding: 7px 9px; border-bottom: 1px solid #1c2433; text-align: left; vertical-align: top; }
+  th { background: var(--panel-alt); color: var(--muted); font-weight: 600; position: sticky; top: 0; }
+  tr:last-child td { border-bottom: none; }
+  .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 0.7rem; font-weight: 700; }
+  .b-ok { background: #052e16; color: #86efac; border: 1px solid #166534; }
+  .b-warn { background: #451a03; color: #fde68a; border: 1px solid #92400e; }
+  .b-err { background: #450a0a; color: #fecaca; border: 1px solid #991b1b; }
+  .b-info { background: #0c4a6e; color: #bae6fd; border: 1px solid #0284c7; }
+
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 50; background: rgba(4, 7, 12, 0.8);
+    display: flex; align-items: center; justify-content: center; padding: 16px;
+  }
+  .modal { width: 100%; max-width: 420px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+  .modal h3 { margin: 0 0 8px; color: var(--accent); font-size: 1.05rem; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>sdr-voter</h1>
+    <span id="hdrVersion">loading...</span>
+  </div>
+  <div class="status-pills">
+    <span class="pill" id="pillRun"><span class="dot"></span><span id="txtRun">STOPPED</span></span>
+    <span class="pill" id="pillSql"><span class="dot"></span><span id="txtSql">SQL CLOSED</span></span>
+    <span class="pill" id="pillPL"><span class="dot"></span><span id="txtPL">PL ---</span></span>
+    <span class="pill err hidden" id="pillClip"><span class="dot"></span><span id="txtClip">ADC CLIP</span></span>
+    <span class="pill" id="pillVoter"><span class="dot"></span><span id="txtVoter">VOTER OFF</span></span>
+    <label id="expToggleWrap" class="pill hidden" style="cursor:pointer;user-select:none;" title="Show experimental features: FM Deviation Meter, Voice Audio AGC, and Auto-Calibrate">
+      <input id="chkExperimental" type="checkbox" style="margin:0;width:auto" />
+      <span>&#129514; Exp</span>
+    </label>
+  </div>
+</header>
+
+<div class="nav-bar">
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="monitor" type="button">&#128225; Live Signal &amp; Waterfall</button>
+    <button class="tab-btn hidden" id="tabBtnConfig" data-tab="config" type="button">&#9881; Receiver &amp; Voter Control</button>
+    <button class="tab-btn hidden" id="tabBtnAdmin" data-tab="admin" type="button">&#128737; Security, Users &amp; Audit</button>
+    <button class="tab-btn hidden" id="tabBtnManual" data-tab="manual" type="button">&#128214; Manual</button>
+  </div>
+  <div class="auth-bar">
+    <select id="themeSelect" aria-label="Color Theme" style="width:auto;min-height:34px;padding:4px 8px;font-size:0.78rem;">
+      <option value="midnight">Theme: Midnight SDR</option>
+      <option value="phosphor">Theme: Green Phosphor</option>
+      <option value="amber">Theme: Amber Shack</option>
+      <option value="daylight">Theme: Daylight Clean</option>
+    </select>
+    <span id="authUserBadge" class="pill hidden"></span>
+    <button id="btnOpenLogin" class="primary" type="button">&#128274; Operator Sign In</button>
+    <button id="btnLogout" class="hidden" type="button">Sign Out</button>
+  </div>
+</div>
+
+<div style="padding: 0 clamp(12px, 2.5vw, 24px);"><div id="errBanner" class="error-banner"></div></div>
+
+<div class="wrap">
+  <!-- TAB 1: UNPROTECTED PUBLIC LIVE SIGNAL + SDR WATERFALL -->
+  <div id="viewMonitor" class="grid-main">
+    <div class="stack">
+      <section class="card">
+        <h2>
+          <span>Live SDR RF Spectrum &amp; Waterfall</span>
+          <span id="wfCenterLabel" style="font-family:var(--mono);font-size:0.8rem;color:var(--text);">--- MHz (&plusmn;24 kHz)</span>
+        </h2>
+        <canvas id="specCanvas" class="fluid"></canvas>
+        <canvas id="wfCanvas" class="fluid"></canvas>
+        <div class="hint" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-top:6px;">
+          <span>-24 kHz &nbsp;|&nbsp; -12 kHz &nbsp;|&nbsp; <strong style="color:var(--accent)">Center RX</strong> &nbsp;|&nbsp; +12 kHz &nbsp;|&nbsp; +24 kHz</span>
+          <span id="wfMeta">128-bin baseband FFT</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>RSSI &amp; FM Quieting History</h2>
+        <canvas id="sparkCanvas" class="fluid"></canvas>
+        <div class="hint" style="display:flex;justify-content:space-between;margin-top:6px;">
+          <span><span style="color:#38bdf8">&#9632;</span> RSSI (0–255) &nbsp; <span style="color:#22c55e">&#9632;</span> Quieting (dB)</span>
+          <span id="valNoiseFloor">Noise Ref: -- dB</span>
+        </div>
+      </section>
+    </div>
+
+    <div class="stack">
+      <section class="card">
+        <h2>Live Signal &amp; Squaly Monitor</h2>
+        <div class="meter-box">
+          <div class="meter-head">
+            <span style="font-size:0.78rem;color:var(--muted);text-transform:uppercase;">VOTER RSSI (0–255)</span>
+            <span class="rssi-big" id="valRSSI">0</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" id="rssiBar"></div></div>
+        </div>
+
+        <div id="expDevMeter" class="meter-box exp-only hidden">
+          <div class="meter-head">
+            <span style="font-size:0.76rem;color:var(--muted);text-transform:uppercase;">&#129514; FM VOICE DEVIATION (0–6 kHz PEAK)</span>
+            <span style="font-family:var(--mono);font-size:1.1rem;font-weight:700;" id="valDevPeak">0.00 kHz</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" id="devBar" style="background:linear-gradient(90deg,#22c55e 0%,#22c55e 48%,#f59e0b 60%,#ef4444 75%,#ef4444 100%)"></div></div>
+          <div class="hint" style="display:flex;justify-content:space-between;margin-top:6px;">
+            <span id="valDevDetail">In TX: 0.00 kHz | Out Voter: 0.00 kHz</span>
+            <span id="valFreqOff">Carrier Offset: ---</span>
+          </div>
+        </div>
+
+        <div class="metrics">
+          <div class="metric"><div class="k">Carrier Power</div><div class="v" id="valCarrier">-- dBFS</div></div>
+          <div class="metric"><div class="k">FM Quieting (Squaly)</div><div class="v" id="valQuiet">-- dB</div></div>
+          <div class="metric"><div class="k">Detected PL / CTCSS</div><div class="v" id="valCTCSS">---</div></div>
+          <div class="metric"><div class="k">Audio RMS (8 kHz)</div><div class="v" id="valAudio">-- dBFS</div></div>
+          <div class="metric"><div class="k">Wideband IQ / Gain</div><div class="v" id="valWideband">-- dBFS @ -- dB</div></div>
+          <div class="metric"><div class="k">Active RX Freq</div><div class="v" id="valSource">Idle</div></div>
+          <div class="metric"><div class="k">Frames Processed</div><div class="v" id="valFrames">0</div></div>
+          <div class="metric"><div class="k">AllStar Voter Link</div><div class="v" id="valVoterPublic">Disabled</div></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- TAB 2: PASSWORD-PROTECTED RECEIVER & VOTER CONTROL -->
+  <div id="viewConfig" class="grid-cfg hidden">
+    <div class="stack">
+      <section class="card">
+        <h2>1. RX Frequency &amp; PL Tone (Repeater Finder)</h2>
+        <div class="stack" style="gap:10px">
+          <div class="rpt-box">
+            <div class="rpt-search-grid">
+              <label>
+                Repeater Directory Search
+                <input id="rptQuery" type="text" placeholder="Callsign, AllStar Node #, city, freq, or PL..." />
+              </label>
+              <label>
+                State
+                <select id="rptState"><option value="ALL">All</option></select>
+              </label>
+              <label>
+                Band
+                <select id="rptBand">
+                  <option value="all">All</option>
+                  <option value="2m">2m</option>
+                  <option value="70cm">70cm</option>
+                  <option value="1.25m">1.25m</option>
+                  <option value="6m">6m</option>
+                </select>
+              </label>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;">
+              <span id="rptStatus" class="hint" style="margin:0">Loading repeater directory...</span>
+              <label class="inline" style="font-size:0.75rem;color:var(--accent);">
+                <input id="rptAslOnly" type="checkbox" />
+                AllStarLink nodes only
+              </label>
+            </div>
+            <div id="rptList" class="rpt-list"></div>
+          </div>
+
+          <div style="display:flex;gap:8px;align-items:flex-end;">
+            <label style="flex:1">Saved / Quick Preset <select id="presetSelect"></select></label>
+            <button id="btnDeletePreset" class="danger hidden" type="button" style="white-space:nowrap;">&#10005; Delete Preset</button>
+          </div>
+          <div class="grid2">
+            <label>RX Frequency (MHz) <input id="freqMHz" type="number" step="0.0005" min="24" max="1766" value="146.520" /></label>
+            <label>PL / CTCSS Tone <select id="ctcssSelect"></select></label>
+          </div>
+          <div class="grid3">
+            <label>
+              Squelch Mode
+              <select id="squelchMode">
+                <option value="ctcss">PL / CTCSS + Noise (Voter RX)</option>
+                <option value="noise">FM Noise Quieting Only</option>
+                <option value="carrier">Carrier Power Only</option>
+              </select>
+            </label>
+            <label>Quieting Open (dB) <input id="quietingOpen" type="number" step="0.5" value="6.0" /></label>
+            <label>Quieting Close (dB) <input id="quietingClose" type="number" step="0.5" value="3.5" /></label>
+          </div>
+          <div class="grid3">
+            <label>Carrier Open (dBFS) <input id="carrierOpen" type="number" step="1" value="-65" /></label>
+            <label>Attack (ms) <input id="attackMs" type="number" step="10" value="40" /></label>
+            <label>Hang / Tail (ms) <input id="hangMs" type="number" step="20" value="250" /></label>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>2. SDR Input, RF Gain &amp; Audio</h2>
+        <div class="stack" style="gap:10px">
+          <div class="grid2">
+            <label>
+              SDR Backend
+              <select id="sdrBackend">
+                <option value="synth">Synthetic NBFM + PL Bench Generator</option>
+                <option value="rtl_tcp">Remote rtl_tcp Server (LAN / VPN)</option>
+                <option value="rtlsdr">Local RTL-SDR USB Dongle (rtl_sdr)</option>
+                <option value="file">Recorded IQ File (.cu8 / .cf32)</option>
+              </select>
+            </label>
+            <label>
+              Sample Rate (Hz)
+              <select id="sampleRate">
+                <option value="288000" selected>288000</option>
+                <option value="240000">240000</option>
+                <option value="960000">960000</option>
+                <option value="1056000">1056000</option>
+                <option value="1920000">1920000</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="rfParams" class="stack" style="gap:10px">
+            <div class="grid3">
+              <label>
+                RF Gain Mode
+                <select id="gainMode">
+                  <option value="manual" selected>Manual Fixed Gain</option>
+                  <option value="smart_auto">Smart Auto (Anti-Clip AGC)</option>
+                  <option value="hw_agc">RTL-SDR Hardware AGC</option>
+                </select>
+              </label>
+              <label>RF Gain (dB) <input id="gainDB" type="number" step="0.5" min="0" max="49.6" value="36.4" /></label>
+              <label>Auto Max Ceiling (dB) <input id="gainMaxDB" type="number" step="0.5" min="0" max="49.6" value="40.2" /></label>
+            </div>
+            <div class="grid3">
+              <label>Freq Correction (PPM) <input id="ppm" type="number" step="1" value="0" /></label>
+              <label>
+                Channel Deviation (Hz)
+                <select id="maxDev">
+                  <option value="5000">5000 Hz (25 kHz FM)</option>
+                  <option value="2500">2500 Hz (12.5 kHz Narrow)</option>
+                </select>
+              </label>
+              <div style="display:flex;align-items:flex-end;"><button id="btnApplyGain" type="button" style="width:100%">Apply Gain Live</button></div>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+              <button id="btnResetDefaults" type="button">&#8634; Reset RF / Audio / Squelch Defaults</button>
+              <button id="btnCalibrateRF" class="exp-only hidden" type="button">&#128225; Idle RF Baseline (Exp)</button>
+              <button id="btnCalibrateLive" class="exp-only hidden" type="button">&#127897; Live Signal Test (Exp)</button>
+            </div>
+            <div id="rfBaselineText" class="hint hidden" style="margin:0"></div>
+            <div id="liveCalibText" class="hint exp-only hidden" style="margin:0;color:var(--accent)"></div>
+          </div>
+
+          <div id="secRtlTcp" class="hidden"><label>rtl_tcp Server Address (host:port) <input id="rtlTcpAddr" type="text" placeholder="192.168.1.50:1234" /></label></div>
+          <div id="secRtlSdr" class="hidden">
+            <div class="grid2">
+              <label>USB Device Index <input id="deviceIndex" type="number" min="0" value="0" /></label>
+              <label>Helper Binary Override <input id="rtlSdrBin" type="text" placeholder="auto (bundled / PATH)" /></label>
+            </div>
+          </div>
+          <div id="secFile" class="grid2 hidden">
+            <label>IQ File Path <input id="filePath" type="text" placeholder="capture.cu8" /></label>
+            <label>IQ Format <select id="fileFormat"><option value="cu8">cu8</option><option value="cf32">cf32</option></select></label>
+          </div>
+          <div id="secSynth" class="grid3">
+            <label>Synth Profile <select id="synthProfile"><option value="keyed_tone">Keyed Carrier + PL</option><option value="steady">Steady Keyed</option><option value="noise_only">Noise Only</option></select></label>
+            <label>Synth PL (Hz) <input id="synthCtcss" type="number" step="0.1" value="103.5" /></label>
+            <label>Synth SNR (dB) <input id="synthSnr" type="number" step="1" value="22" /></label>
+          </div>
+
+          <div class="grid2" style="align-items:center">
+            <label class="inline"><input id="deemphasis" type="checkbox" /> Apply 750 &mu;s FM De-emphasis</label>
+            <label>Audio Output Gain (x) <input id="audioGain" type="number" step="0.1" min="0.1" max="4.0" value="1.0" /></label>
+          </div>
+
+          <div id="expAudioAGC" class="exp-only hidden stack" style="gap:8px">
+            <hr style="margin:4px 0" />
+            <label class="inline"><input id="audioAGC" type="checkbox" /> <strong>&#129514; Voice Audio AGC &amp; Soft Limiter (Experimental)</strong></label>
+            <div class="grid3">
+              <label>Target Deviation (Hz) <input id="targetDevHz" type="number" step="100" min="1000" max="5000" value="2500" /></label>
+              <label>Max Boost (dB) <input id="agcMaxBoostDB" type="number" step="1" min="0" max="18" value="6" /></label>
+              <label>Max Cut (dB) <input id="agcMaxCutDB" type="number" step="1" min="0" max="20" value="10" /></label>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="stack">
+      <section class="card">
+        <h2>3. AllStarLink chan_voter Target</h2>
+        <div class="stack" style="gap:10px">
+          <label class="inline"><input id="voterEnabled" type="checkbox" /> <strong>Stream decoded audio + RSSI to AllStarLink chan_voter</strong></label>
+          <div id="voterDisabledHint" class="hint hidden" style="color:var(--warn)">Voter streaming is unchecked — check above and click <strong>Apply &amp; Start Receiver</strong>.</div>
+          <div id="synthVoterWarn" class="hint hidden" style="color:#fecaca;background:#450a0a;border:1px solid #991b1b;padding:8px 10px;border-radius:6px;"><strong>WARNING:</strong> SDR Backend is Synthetic Bench Generator — switch Section 2 to Local RTL-SDR before enabling Voter streaming!</div>
+          <div class="grid2">
+            <label>Voter Server Host / IP <input id="voterHost" type="text" placeholder="127.0.0.1" /></label>
+            <label>Voter UDP Port (ASL3: 1667) <input id="voterPort" type="number" value="1667" /></label>
+          </div>
+          <div class="grid2">
+            <label>Client Password (voter.conf) <input id="voterClientPass" type="password" placeholder="client password" /></label>
+            <label>Host Password (optional) <input id="voterHostPass" type="password" placeholder="optional host password" /></label>
+          </div>
+          <label class="inline"><input id="voterGP" type="checkbox" checked /> General-Purpose (non-GPS) Mode (flag 0x0020)</label>
+        </div>
+
+        <div class="btn-row">
+          <button id="btnStart" class="primary" type="button">Apply &amp; Start Receiver</button>
+          <button id="btnStop" class="danger" type="button">Stop Receiver</button>
+          <button id="btnImportCfg" type="button">Import .toml</button>
+          <input id="fileImportCfg" type="file" accept=".toml,text/plain" class="hidden" />
+          <a id="btnExportCfg" class="btn" href="/api/config.toml">Export .toml</a>
+        </div>
+        <div class="hint" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;">
+          <label class="inline" style="font-size:0.76rem;color:var(--muted);"><input id="exportSecrets" type="checkbox" /> Include voter passwords in export</label>
+          <span id="cfgSaveHint"></span>
+        </div>
+
+        <hr />
+        <div class="metrics" style="margin-bottom:0">
+          <div class="metric"><div class="k">Voter Auth / Peer</div><div class="v" id="valVoterState">Disabled</div></div>
+          <div class="metric"><div class="k">Audio Frames Sent</div><div class="v" id="valVoterFrames">0</div></div>
+          <div class="metric"><div class="k">Keep-Alives / RX Pkts</div><div class="v" id="valVoterPkts">0 / 0</div></div>
+          <div class="metric"><div class="k">Last Voter Error</div><div class="v" id="valVoterErr" style="color:var(--muted)">None</div></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>4. Live Audio Monitor &amp; Diagnostic Capture</h2>
+        <div class="btn-row" style="margin-top:0">
+          <button id="btnListen" type="button">&#128266; Listen Live</button>
+          <button id="btnRecord" type="button">&#9679; Record Audio (WAV)</button>
+          <a id="btnDlWav" class="btn hidden" href="/api/capture.wav?download=1">Download WAV (<span id="recSecs">0.0</span>s)</a>
+          <button id="btnPlayRepeater" class="hidden" type="button">&#128225; Send Over Repeater</button>
+          <button id="btnRecordIQ" type="button">&#9679; Record Raw IQ (.cu8)</button>
+          <a id="btnDlIQ" class="btn hidden" href="/api/capture.cu8">Download IQ (<span id="iqRecSecs">0.0</span>s)</a>
+          <a class="btn primary" href="/api/diagnostics.json">Diagnostic JSON</a>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:12px;margin-top:10px;">
+          <label class="inline" style="font-size:0.78rem;"><input id="autoRecordTx" type="checkbox" /> Auto-record TX</label>
+          <label class="inline" style="font-size:0.78rem;"><input id="autoPlayTx" type="checkbox" /> Auto-play on PC speaker</label>
+          <label class="inline" style="font-size:0.78rem;color:var(--warn);"><input id="autoParrotTx" type="checkbox" /> Auto-Parrot over repeater</label>
+        </div>
+        <div id="wavPlayerWrap" class="hidden" style="margin-top:10px;">
+          <audio id="wavPlayer" controls style="width:100%;height:36px;"></audio>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- TAB 3: ADMIN-ONLY SECURITY, USER ACCOUNTS, AUTO-BANS & AUDIT LOG -->
+  <div id="viewAdmin" class="stack hidden">
+    <div class="grid-cfg">
+      <section class="card">
+        <h2>User Accounts</h2>
+        <div class="grid3">
+          <label>Username <input id="newUser" type="text" placeholder="operator1" /></label>
+          <label>Password (min 8 chars) <input id="newPass" type="password" placeholder="strong password" /></label>
+          <label>
+            Role
+            <select id="newRole">
+              <option value="operator">Operator (Config &amp; Audio)</option>
+              <option value="admin">Admin (Full + Users + Audit)</option>
+            </select>
+          </label>
+        </div>
+        <div class="btn-row">
+          <button id="btnCreateUser" class="primary" type="button">Create User Account</button>
+        </div>
+        <div class="table-wrap" style="margin-top:12px;max-height:240px;overflow-y:auto;">
+          <table>
+            <thead><tr><th>User</th><th>Role</th><th>Last Login</th><th>Action</th></tr></thead>
+            <tbody id="tblUsers"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>
+          <span>Auto-Blocked IPs (Scanner &amp; Brute-Force Guard)</span>
+          <button id="btnRefreshAdmin" type="button" style="padding:4px 10px;min-height:28px;font-size:0.76rem;">&#8635; Refresh</button>
+        </h2>
+        <div class="table-wrap" style="max-height:260px;overflow-y:auto;">
+          <table>
+            <thead><tr><th>IP</th><th>Reason</th><th>Expires</th><th>Action</th></tr></thead>
+            <tbody id="tblBans"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2>
+        <span>Audit Log (Visits, Logins, Blocks &amp; Setting Changes)</span>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <input id="auditFilter" type="text" placeholder="Filter user, IP, event, or setting..." style="width:220px;min-height:30px;padding:4px 8px;font-size:0.78rem;" />
+          <a class="btn primary" href="/api/admin/audit.jsonl" style="padding:4px 10px;min-height:30px;font-size:0.78rem;">Download JSONL</a>
+        </div>
+      </h2>
+      <div class="table-wrap" style="max-height:380px;overflow-y:auto;">
+        <table>
+          <thead><tr><th>Time (UTC)</th><th>Event</th><th>User</th><th>IP</th><th>Details</th></tr></thead>
+          <tbody id="tblAudit"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- TAB 4: PROTECTED OPERATOR MANUAL -->
+  <div id="viewManual" class="stack hidden">
+    <section class="card manual-prose">
+      <h2>&#128214; sdr-voter Operator &amp; Tuning Manual</h2>
+
+      <h3>1. Repeater Finder &amp; Custom Presets</h3>
+      <ul>
+        <li>Search the built-in 21,000+ offline repeater directory by <strong>Callsign</strong>, <strong>AllStar Node #</strong>, <strong>City</strong>, <strong>Frequency</strong>, or <strong>PL Tone</strong>, and narrow by State, Band, or <em>AllStarLink nodes only</em>.</li>
+        <li>Click <strong>Voter RX (In)</strong> to tune to the repeater's <em>input</em> frequency for remote AllStarLink voting, or <strong>Monitor (Out)</strong> to listen to the repeater downlink on the bench.</li>
+        <li>Click <strong>&#9733; Preset</strong> on any repeater to save it permanently into your <strong>Saved / Quick Preset</strong> dropdown (stored in <code>presets.json</code> alongside <code>sdr-voter.toml</code>).</li>
+      </ul>
+
+      <h3>2. RF Gain, Sample Rate &amp; High-RF Hilltop Filtering</h3>
+      <ul>
+        <li><strong>Manual Fixed Gain</strong> (default <code>36.4 dB</code>) provides the most predictable weak-signal sensitivity on remote repeater sites. Watch <em>Wideband IQ</em> and the <em>ADC CLIP</em> badge: lower manual gain if nearby transmitters cause ADC clipping.</li>
+        <li><strong>Sample Rate:</strong> <code>288000 Hz</code> (288 kSPS) is the recommended default for stable USB operation across SBCs and desktops. Higher rates (<code>960000</code> / <code>1920000</code>) increase USB bandwidth and CPU load.</li>
+        <li><strong>Bandpass Filtering:</strong> On multi-transmitter mountain or tower sites, placing an inline 2m (144–148 MHz) or 70cm bandpass filter/cavity ahead of the RTL-SDR dramatically lowers out-of-band RF energy and prevents receiver desense.</li>
+        <li><strong>Hardware Offset Tuning:</strong> <code>sdr-voter</code> automatically tunes the RTL-SDR +53 kHz off-center and digitally mixes back to baseband to eliminate the 0 Hz DC spike and ADC-clipping harmonic buzz.</li>
+      </ul>
+
+      <h3>3. Audio Conditioning, Squelch &amp; Reset Defaults</h3>
+      <ul>
+        <li><strong>FM De-emphasis:</strong> Leave <em>Apply 750 &mu;s FM De-emphasis</em> <strong>unchecked</strong> (flat discriminator audio) for most AllStarLink repeater controllers; enable it if your audio sounds overly bright or tinny.</li>
+        <li><strong>Squelch Thresholds:</strong> Default <code>Quieting Open = 6.0 dB</code>, <code>Close = 3.5 dB</code>, and <code>Carrier Open = -65 dBFS</code> allow weak distant handhelds to open cleanly while CTCSS + FM noise quieting reject idle noise.</li>
+        <li><strong>Squelch-Tail Eliminator (STE):</strong> Buffers 80 ms of lookahead audio so unkey noise bursts are muted before reaching AllStarLink.</li>
+        <li><strong>Reset RF / Audio / Squelch Defaults:</strong> Restores proven out-of-the-box manual RF, audio, and squelch settings immediately while preserving your frequency, PL tone, and AllStarLink voter credentials.</li>
+      </ul>
+
+      <h3>4. AllStarLink chan_voter Configuration</h3>
+      <ul>
+        <li>Enable Voter streaming only when using a real RF backend (<code>rtlsdr</code> or <code>rtl_tcp</code>) — never with the synthetic bench generator on a live repeater.</li>
+        <li>Standard UDP ports: <code>1667</code> for AllStarLink 3 (ASL3), <code>667</code> for legacy ASL2. Leave <em>General-Purpose Mode (0x0020)</em> checked unless using a GPS-disciplined RTCM clock.</li>
+      </ul>
+
+      <h3>5. Experimental Tools (&#129514; Exp Toggle)</h3>
+      <ul>
+        <li>Enable <strong>&#129514; Exp</strong> in the top status bar to reveal experimental tuning tools: the <strong>Live FM Voice Deviation Meter</strong> (post-HPF/post-notch peak deviation + carrier frequency offset), <strong>Voice Audio AGC &amp; Soft Limiter</strong> (default OFF; start with <code>2500 Hz</code> target and <code>6 dB</code> max boost so repeater TX limiters are not over-driven), and <strong>Idle RF Baseline / Live Signal Test</strong> sweeps.</li>
+      </ul>
+
+      <h3>6. Internet Security, Reverse Proxies &amp; Audit Logging</h3>
+      <ul>
+        <li><strong>Public vs. Protected Views:</strong> Unauthenticated visitors can only view the read-only Live Signal Monitor and SDR Waterfall. All configuration, live audio, repeater TX, user accounts, and audit logs require authentication.</li>
+        <li><strong>HTTPS Reverse Proxy:</strong> If exposing the console on the public internet, terminate TLS in front of <code>127.0.0.1:8080</code> using Caddy, Nginx + Let's Encrypt, or Cloudflare Tunnel. <code>sdr-voter</code> automatically sets <code>Secure</code> cookies over HTTPS and reads <code>X-Forwarded-For</code> from loopback proxies.</li>
+        <li><strong>Automatic Intrusion Guard:</strong> Automatically blocks rapid non-human login pounding (&ge;3 attempts in 2s), repeated brute-force failures (&ge;5 in 2m), 404 directory scanning (&ge;8 in 60s), request floods (&gt;60 in 10s), and common vulnerability scanner probes (<code>/.env</code>, <code>/.git</code>, <code>/wp-admin</code>, <code>sqlmap</code>, <code>nikto</code>, <code>nuclei</code>, etc.) with escalating ban durations (30m &rarr; 2h &rarr; 24h).</li>
+      </ul>
+    </section>
+  </div>
+</div>
+
+<!-- LOGIN / FIRST-RUN ADMIN SETUP MODAL -->
+<div id="authModal" class="modal-backdrop hidden">
+  <div class="modal">
+    <h3 id="authModalTitle">&#128274; Operator Sign In</h3>
+    <p id="authModalDesc" class="hint" style="margin-top:0;margin-bottom:12px;">Sign in to change receiver settings, stream live audio, or manage security.</p>
+    <div id="authModalErr" class="hint hidden" style="color:#fecaca;background:#450a0a;border:1px solid #991b1b;padding:7px 9px;border-radius:6px;margin-bottom:10px;"></div>
+    <div class="stack" style="gap:10px">
+      <label>Username <input id="loginUser" type="text" autocomplete="username" placeholder="admin" /></label>
+      <label>Password <input id="loginPass" type="password" autocomplete="current-password" placeholder="password" /></label>
+      <label id="setupTokenWrap" class="hidden">
+        One-Time Server Setup Token (printed in server logs)
+        <input id="setupTokenInput" type="text" placeholder="hex token from journalctl / console" />
+      </label>
+      <div class="btn-row" style="margin-top:4px;justify-content:flex-end;">
+        <button id="btnCancelLogin" type="button">Cancel</button>
+        <button id="btnSubmitLogin" class="primary" type="button">Sign In</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let auth = { auth_enabled: true, authenticated: false, setup_required: false, is_local_client: true, username: '', role: '' };
+  let presets = [], currentCfg = null, configLoaded = false;
+  let recording = false, iqRecording = false, voterPlaying = false, lastCaptureSeq = 0;
+  let activeTab = 'monitor';
+  let publicES = null, privateES = null;
+  let auditCache = [];
+
+  const histRssi = [], histQuiet = [], MAX_HIST = 140;
+  let devPeakHoldHz = 0;
+  let latestSpec = null, latestSpanHz = 48000;
+
+  // Responsive Waterfall offscreen row buffer (128 bins x 220 rows)
+  const WF_BINS = 128, WF_ROWS = 220;
+  const wfOff = document.createElement('canvas');
+  wfOff.width = WF_BINS; wfOff.height = WF_ROWS;
+  const wfOffCtx = wfOff.getContext('2d');
+  wfOffCtx.fillStyle = '#06090f'; wfOffCtx.fillRect(0, 0, WF_BINS, WF_ROWS);
+
+  function showError(msg) {
+    const el = $('errBanner');
+    el.textContent = msg || '';
+    el.style.display = msg ? 'block' : 'none';
+  }
+
+  function resizeCanvas(canvas) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(200, Math.round(rect.width * dpr));
+    const h = Math.max(80, Math.round(rect.height * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w; canvas.height = h;
+    }
+    return { w, h, dpr };
+  }
+
+  function dbToRGB(db) {
+    // Map [-100 .. -15 dBFS] -> deep navy -> blue -> cyan -> green -> yellow -> red
+    const t = Math.max(0, Math.min(1, (db + 100) / 85));
+    let r = 0, g = 0, b = 0;
+    if (t < 0.25) { const k = t / 0.25; r = 6; g = Math.round(14 + k * 45); b = Math.round(28 + k * 140); }
+    else if (t < 0.50) { const k = (t - 0.25) / 0.25; r = 6; g = Math.round(59 + k * 165); b = Math.round(168 + k * 75); }
+    else if (t < 0.75) { const k = (t - 0.50) / 0.25; r = Math.round(6 + k * 238); g = Math.round(224 + k * 15); b = Math.round(243 - k * 210); }
+    else { const k = (t - 0.75) / 0.25; r = 248; g = Math.round(239 - k * 185); b = Math.round(33 - k * 20); }
+    return [r, g, b];
+  }
+
+  function pushWaterfallRow(bins) {
+    if (!bins || bins.length < WF_BINS) return;
+    latestSpec = bins;
+    // Scroll offscreen waterfall down by 1 px
+    wfOffCtx.drawImage(wfOff, 0, 0, WF_BINS, WF_ROWS - 1, 0, 1, WF_BINS, WF_ROWS - 1);
+    const img = wfOffCtx.createImageData(WF_BINS, 1);
+    for (let i = 0; i < WF_BINS; i++) {
+      const [r, g, b] = dbToRGB(bins[i]);
+      const p = i * 4;
+      img.data[p] = r; img.data[p + 1] = g; img.data[p + 2] = b; img.data[p + 3] = 255;
+    }
+    wfOffCtx.putImageData(img, 0, 0);
+    renderSpectrumAndWaterfall();
+  }
+
+  function renderSpectrumAndWaterfall() {
+    const sCanvas = $('specCanvas'), wCanvas = $('wfCanvas');
+    if (sCanvas.offsetParent === null) return;
+    const { w: sw, h: sh } = resizeCanvas(sCanvas);
+    const sctx = sCanvas.getContext('2d');
+    sctx.clearRect(0, 0, sw, sh);
+
+    // Subtle dB grid & center channel markers
+    sctx.strokeStyle = '#182233'; sctx.lineWidth = 1;
+    for (let i = 1; i < 4; i++) {
+      const y = (sh / 4) * i;
+      sctx.beginPath(); sctx.moveTo(0, y); sctx.lineTo(sw, y); sctx.stroke();
+    }
+    // Highlight ±6.25 kHz NBFM passband around center
+    const passW = sw * (12500 / Math.max(24000, latestSpanHz));
+    sctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+    sctx.fillRect((sw - passW) / 2, 0, passW, sh);
+    sctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    sctx.beginPath(); sctx.moveTo(sw / 2, 0); sctx.lineTo(sw / 2, sh); sctx.stroke();
+
+    if (latestSpec && latestSpec.length >= WF_BINS) {
+      sctx.beginPath();
+      for (let i = 0; i < WF_BINS; i++) {
+        const x = (i / (WF_BINS - 1)) * sw;
+        const norm = Math.max(0, Math.min(1, (latestSpec[i] + 105) / 100));
+        const y = sh - norm * (sh - 8) - 4;
+        if (i === 0) sctx.moveTo(x, y); else sctx.lineTo(x, y);
+      }
+      sctx.strokeStyle = '#38bdf8'; sctx.lineWidth = 2; sctx.stroke();
+      sctx.lineTo(sw, sh); sctx.lineTo(0, sh); sctx.closePath();
+      sctx.fillStyle = 'rgba(56, 189, 248, 0.16)'; sctx.fill();
+    }
+
+    const { w: ww, h: wh } = resizeCanvas(wCanvas);
+    const wctx = wCanvas.getContext('2d');
+    wctx.imageSmoothingEnabled = false;
+    wctx.drawImage(wfOff, 0, 0, WF_BINS, WF_ROWS, 0, 0, ww, wh);
+    wctx.strokeStyle = 'rgba(56, 189, 248, 0.35)'; wctx.lineWidth = 1;
+    wctx.beginPath(); wctx.moveTo(ww / 2, 0); wctx.lineTo(ww / 2, wh); wctx.stroke();
+  }
+
+  function renderSparkline() {
+    const canvas = $('sparkCanvas');
+    if (canvas.offsetParent === null) return;
+    const { w, h } = resizeCanvas(canvas);
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, w, h);
+    ctx.strokeStyle = '#1a2333'; ctx.lineWidth = 1;
+    for (let i = 1; i < 4; i++) {
+      const y = (h / 4) * i;
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+    const drawLine = (arr, maxVal, color) => {
+      if (arr.length < 2) return;
+      ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath();
+      for (let i = 0; i < arr.length; i++) {
+        const x = (i / (MAX_HIST - 1)) * w;
+        const v = Math.max(0, Math.min(maxVal, arr[i]));
+        const y = h - (v / maxVal) * (h - 10) - 5;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    };
+    drawLine(histQuiet, 35, '#22c55e');
+    drawLine(histRssi, 255, '#38bdf8');
+  }
+
+  window.addEventListener('resize', () => { renderSpectrumAndWaterfall(); renderSparkline(); });
+
+  function applyTheme(name) {
+    const valid = ['midnight', 'phosphor', 'amber', 'daylight'];
+    const t = valid.includes(name) ? name : 'midnight';
+    if (t === 'midnight') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', t);
+    $('themeSelect').value = t;
+    try { localStorage.setItem('sdrVoterTheme', t); } catch (_) {}
+    renderSpectrumAndWaterfall();
+    renderSparkline();
+  }
+
+  function switchTab(tab) {
+    activeTab = tab;
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    $('viewMonitor').classList.toggle('hidden', tab !== 'monitor');
+    $('viewConfig').classList.toggle('hidden', tab !== 'config');
+    $('viewAdmin').classList.toggle('hidden', tab !== 'admin');
+    $('viewManual').classList.toggle('hidden', tab !== 'manual');
+    if (tab === 'monitor') { renderSpectrumAndWaterfall(); renderSparkline(); }
+    if (tab === 'admin') { loadAdminData(); }
+  }
+  document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+
+  function applyExperimentalVisibility() {
+    const show = auth.authenticated && $('chkExperimental').checked;
+    document.querySelectorAll('.exp-only').forEach((el) => {
+      if (el.id === 'liveCalibText') el.classList.toggle('hidden', !show || !el.textContent.trim());
+      else el.classList.toggle('hidden', !show);
+    });
+  }
+
+  function updateBackendVisibility() {
+    const b = $('sdrBackend').value;
+    $('secRtlTcp').classList.toggle('hidden', b !== 'rtl_tcp');
+    $('secRtlSdr').classList.toggle('hidden', b !== 'rtlsdr');
+    $('secFile').classList.toggle('hidden', b !== 'file');
+    $('secSynth').classList.toggle('hidden', b !== 'synth');
+    $('rfParams').classList.toggle('hidden', b === 'file');
+  }
+
+  function updateVoterHint() {
+    const enabled = $('voterEnabled').checked;
+    const host = $('voterHost').value.trim();
+    const pass = $('voterClientPass').value;
+    $('voterDisabledHint').classList.toggle('hidden', enabled || !((host && host !== '127.0.0.1') || pass.length > 0));
+    $('synthVoterWarn').classList.toggle('hidden', !(enabled && $('sdrBackend').value === 'synth'));
+  }
+
+  function populateForm(cfg) {
+    currentCfg = cfg;
+    $('freqMHz').value = (cfg.sdr.frequency_hz / 1e6).toFixed(4);
+    $('sdrBackend').value = cfg.sdr.backend;
+    $('sampleRate').value = String(cfg.sdr.sample_rate_hz);
+    $('gainMode').value = cfg.sdr.gain_mode || (cfg.sdr.gain_db < 0 ? 'hw_agc' : 'manual');
+    $('gainDB').value = cfg.sdr.gain_db < 0 ? 36.4 : cfg.sdr.gain_db;
+    $('gainMaxDB').value = cfg.sdr.gain_max_db > 0 ? cfg.sdr.gain_max_db : 40.2;
+    $('ppm').value = cfg.sdr.ppm;
+    $('maxDev').value = String(Math.round(cfg.dsp.max_deviation_hz));
+    $('deemphasis').checked = !!cfg.dsp.deemphasis;
+    $('audioGain').value = (cfg.dsp.audio_gain || 1.0).toFixed(1);
+    $('audioAGC').checked = !!cfg.dsp.audio_agc;
+    $('targetDevHz').value = Math.round(cfg.dsp.target_dev_hz > 0 ? cfg.dsp.target_dev_hz : 2500);
+    $('agcMaxBoostDB').value = cfg.dsp.agc_max_boost_db >= 0 ? cfg.dsp.agc_max_boost_db : 6;
+    $('agcMaxCutDB').value = cfg.dsp.agc_max_cut_db >= 0 ? cfg.dsp.agc_max_cut_db : 10;
+    $('rtlTcpAddr').value = cfg.sdr.rtl_tcp_addr || '';
+    $('deviceIndex').value = cfg.sdr.device_index || 0;
+    $('rtlSdrBin').value = cfg.sdr.rtl_sdr_bin || 'rtl_sdr';
+    $('filePath').value = cfg.sdr.file_path || '';
+    $('fileFormat').value = cfg.sdr.file_format || 'cu8';
+    $('synthProfile').value = cfg.sdr.synth_profile || 'keyed_tone';
+    $('synthCtcss').value = cfg.sdr.synth_ctcss_hz;
+    $('synthSnr').value = cfg.sdr.synth_snr_db;
+    $('squelchMode').value = cfg.squelch.mode;
+    $('ctcssSelect').value = cfg.squelch.ctcss_hz > 0 ? cfg.squelch.ctcss_hz.toFixed(1) : '0';
+    $('quietingOpen').value = cfg.squelch.quieting_open_db;
+    $('quietingClose').value = cfg.squelch.quieting_close_db;
+    $('carrierOpen').value = cfg.squelch.carrier_open_dbfs;
+    $('attackMs').value = cfg.squelch.attack_ms;
+    $('hangMs').value = cfg.squelch.hang_ms;
+    $('voterEnabled').checked = !!cfg.voter.enabled;
+    $('voterHost').value = cfg.voter.host || '127.0.0.1';
+    $('voterPort').value = cfg.voter.port || 1667;
+    $('voterClientPass').value = cfg.voter.client_password || '';
+    $('voterHostPass').value = cfg.voter.host_password || '';
+    $('voterGP').checked = !!cfg.voter.general_purpose;
+    updateVoterHint();
+    const matched = presets.find(p => p.frequency_hz === cfg.sdr.frequency_hz);
+    $('presetSelect').value = matched ? matched.id : 'custom';
+    $('btnDeletePreset').classList.toggle('hidden', !(matched && matched.custom));
+    updateBackendVisibility();
+  }
+
+  function readFormConfig() {
+    const cfg = JSON.parse(JSON.stringify(currentCfg));
+    cfg.sdr.backend = $('sdrBackend').value;
+    cfg.sdr.frequency_hz = Math.round(parseFloat($('freqMHz').value) * 1e6);
+    cfg.sdr.sample_rate_hz = parseInt($('sampleRate').value, 10);
+    cfg.sdr.gain_mode = $('gainMode').value;
+    cfg.sdr.gain_db = parseFloat($('gainDB').value);
+    if (isNaN(cfg.sdr.gain_db)) cfg.sdr.gain_db = 36.4;
+    cfg.sdr.gain_max_db = parseFloat($('gainMaxDB').value) || 40.2;
+    cfg.sdr.ppm = parseInt($('ppm').value, 10) || 0;
+    cfg.sdr.rtl_tcp_addr = $('rtlTcpAddr').value.trim();
+    cfg.sdr.device_index = parseInt($('deviceIndex').value, 10) || 0;
+    cfg.sdr.rtl_sdr_bin = $('rtlSdrBin').value.trim() || 'rtl_sdr';
+    cfg.sdr.file_path = $('filePath').value.trim();
+    cfg.sdr.file_format = $('fileFormat').value;
+    cfg.sdr.synth_profile = $('synthProfile').value;
+    cfg.sdr.synth_ctcss_hz = parseFloat($('synthCtcss').value) || 0;
+    cfg.sdr.synth_snr_db = parseFloat($('synthSnr').value) || 22;
+    cfg.dsp.max_deviation_hz = parseFloat($('maxDev').value) || 5000;
+    cfg.dsp.deemphasis = $('deemphasis').checked;
+    cfg.dsp.audio_gain = parseFloat($('audioGain').value) || 1.0;
+    cfg.dsp.audio_agc = $('audioAGC').checked;
+    cfg.dsp.target_dev_hz = parseFloat($('targetDevHz').value) || 2500;
+    const bv = parseFloat($('agcMaxBoostDB').value); cfg.dsp.agc_max_boost_db = isNaN(bv) ? 6 : bv;
+    const cv = parseFloat($('agcMaxCutDB').value); cfg.dsp.agc_max_cut_db = isNaN(cv) ? 10 : cv;
+    const ctcssVal = parseFloat($('ctcssSelect').value) || 0;
+    cfg.squelch.ctcss_hz = ctcssVal;
+    cfg.squelch.mode = $('squelchMode').value;
+    if (cfg.squelch.mode === 'ctcss' && ctcssVal <= 0) { cfg.squelch.mode = 'noise'; $('squelchMode').value = 'noise'; }
+    cfg.squelch.quieting_open_db = parseFloat($('quietingOpen').value);
+    cfg.squelch.quieting_close_db = parseFloat($('quietingClose').value);
+    cfg.squelch.carrier_open_dbfs = parseFloat($('carrierOpen').value);
+    cfg.squelch.carrier_close_dbfs = cfg.squelch.carrier_open_dbfs - 3.0;
+    cfg.squelch.attack_ms = parseInt($('attackMs').value, 10) || 40;
+    cfg.squelch.hang_ms = parseInt($('hangMs').value, 10) || 250;
+    cfg.voter.enabled = $('voterEnabled').checked;
+    cfg.voter.host = $('voterHost').value.trim();
+    cfg.voter.port = parseInt($('voterPort').value, 10) || 1667;
+    cfg.voter.client_password = $('voterClientPass').value;
+    cfg.voter.host_password = $('voterHostPass').value;
+    cfg.voter.general_purpose = $('voterGP').checked;
+    return cfg;
+  }
+
+  function updateTelemetryCommon(st) {
+    $('hdrVersion').textContent = `${st.version} (${st.os}/${st.arch})`;
+    $('pillRun').className = 'pill ' + (st.running ? 'on' : '');
+    $('txtRun').textContent = st.running ? 'RUNNING' : 'STOPPED';
+
+    const rxFreq = (st.has_telemetry && st.latest.frequency_hz) ? st.latest.frequency_hz : (st.frequency_hz || 0);
+    if (rxFreq > 0) {
+      const spanK = ((st.latest && st.latest.spectrum_span_hz) || 48000) / 2000;
+      $('wfCenterLabel').textContent = `${(rxFreq / 1e6).toFixed(4)} MHz (±${spanK.toFixed(0)} kHz)`;
+    }
+
+    if (st.has_telemetry) {
+      const t = st.latest;
+      $('valRSSI').textContent = t.rssi;
+      $('rssiBar').style.width = `${(t.rssi / 255) * 100}%`;
+      if (t.adc_clipped) {
+        $('valCarrier').textContent = `${t.carrier_dbfs.toFixed(1)} dBFS (CLIP!)`;
+        $('valCarrier').style.color = 'var(--err)';
+        $('pillClip').classList.remove('hidden');
+        $('txtClip').textContent = t.adc_clip_pct >= 0.5 ? `ADC CLIP ${t.adc_clip_pct.toFixed(1)}%` : 'ADC CLIP';
+      } else {
+        $('valCarrier').textContent = `${t.carrier_dbfs.toFixed(1)} dBFS (${t.carrier_present ? 'CAR' : 'NO'})`;
+        $('valCarrier').style.color = '';
+        $('pillClip').classList.add('hidden');
+      }
+      $('valQuiet').textContent = `${t.quieting_db.toFixed(1)} dB`;
+      $('valNoiseFloor').textContent = `Noise Ref: ${t.noise_floor_db.toFixed(1)} dB`;
+      const agcGain = t.audio_agc_gain_db || 0;
+      const agcStr = Math.abs(agcGain) >= 0.2 ? ` (AGC ${agcGain >= 0 ? '+' : ''}${agcGain.toFixed(1)} dB)` : '';
+      $('valAudio').textContent = `${t.audio_rms_dbfs.toFixed(1)} dBFS${agcStr}`;
+
+      const inDevHz = t.voice_peak_dev_hz || 0, outDevHz = t.out_peak_dev_hz || 0, freqOffHz = t.freq_offset_hz || 0;
+      if (inDevHz > devPeakHoldHz) devPeakHoldHz = inDevHz;
+      else { devPeakHoldHz *= 0.88; if (devPeakHoldHz < 30) devPeakHoldHz = 0; }
+      const dispKHz = devPeakHoldHz / 1000.0;
+      $('valDevPeak').textContent = `${dispKHz.toFixed(2)} kHz`;
+      $('valDevPeak').style.color = dispKHz > 3.5 ? 'var(--err)' : (dispKHz > 2.8 ? 'var(--warn)' : 'var(--ok)');
+      $('devBar').style.width = `${Math.min(100, (devPeakHoldHz / 6000.0) * 100)}%`;
+      $('valDevDetail').textContent = `In TX: ${(inDevHz/1000).toFixed(2)} kHz | Out Voter: ${(outDevHz/1000).toFixed(2)} kHz`;
+      $('valFreqOff').textContent = t.squelch_open ? `Carrier Offset: ${freqOffHz >= 0 ? '+' : ''}${Math.round(freqOffHz)} Hz` : 'Carrier Offset: ---';
+
+      const gLabel = t.gain_mode === 'hw_agc' ? 'HW AGC' : `${(t.active_gain_db || 0).toFixed(1)} dB${t.gain_mode === 'smart_auto' ? ' (auto)' : ''}`;
+      $('valWideband').textContent = `${(t.wideband_dbfs || 0).toFixed(1)} dBFS @ ${gLabel}`;
+      $('valSource').textContent = `${(t.frequency_hz / 1e6).toFixed(4)} MHz (${t.backend})`;
+      $('valFrames').textContent = String(t.frames_processed);
+      $('valCTCSS').textContent = t.ctcss_detected_hz > 0
+        ? `${t.ctcss_detected_hz.toFixed(1)} Hz${t.ctcss_matched ? ' *' : ''} (${t.ctcss_snr_db.toFixed(0)} dB)`
+        : `--- (SNR ${t.ctcss_snr_db.toFixed(1)} dB)`;
+
+      $('pillSql').className = 'pill ' + (t.squelch_open ? 'on' : '');
+      $('txtSql').textContent = t.squelch_open ? (t.tail_muted ? 'SQL OPEN (STE)' : 'SQL OPEN') : 'SQL CLOSED';
+      $('pillPL').className = 'pill ' + (t.ctcss_matched ? 'on' : (t.ctcss_detected_hz > 0 ? 'warn' : ''));
+      $('txtPL').textContent = t.ctcss_detected_hz > 0 ? `PL ${t.ctcss_detected_hz.toFixed(1)}Hz` : 'PL ---';
+
+      histRssi.push(t.rssi); histQuiet.push(t.quieting_db);
+      if (histRssi.length > MAX_HIST) { histRssi.shift(); histQuiet.shift(); }
+      renderSparkline();
+
+      if (t.spectrum_span_hz) latestSpanHz = t.spectrum_span_hz;
+      if (t.spectrum_db && t.spectrum_db.length >= WF_BINS) pushWaterfallRow(t.spectrum_db);
+    }
+
+    const v = st.voter || {};
+    const pV = $('pillVoter');
+    if (!v.enabled) {
+      pV.className = 'pill'; $('txtVoter').textContent = 'VOTER OFF'; $('valVoterPublic').textContent = 'Disabled';
+    } else if (!st.running) {
+      pV.className = 'pill'; $('txtVoter').textContent = 'VOTER STOP'; $('valVoterPublic').textContent = 'Stopped';
+    } else if (v.authenticated) {
+      pV.className = 'pill on'; $('txtVoter').textContent = 'VOTER AUTH'; $('valVoterPublic').textContent = `Connected (${v.audio_frames_sent || 0} fr)`;
+    } else {
+      pV.className = 'pill ' + (v.last_error ? 'err' : 'warn'); $('txtVoter').textContent = 'VOTER WAIT'; $('valVoterPublic').textContent = 'Handshaking';
+    }
+  }
+
+  function updateUI(st) {
+    updateTelemetryCommon(st);
+    if (st.last_error) showError(st.last_error);
+    const v = st.voter || {};
+    $('valVoterState').textContent = !v.enabled ? 'Disabled' : (!st.running ? `Stopped (${v.remote_addr || 'idle'})` : (v.authenticated ? `Connected (${v.remote_addr})` : `Handshaking (${v.remote_addr})`));
+    $('valVoterFrames').textContent = String(v.audio_frames_sent || 0);
+    $('valVoterPkts').textContent = `${v.keepalives_sent || 0} / ${v.packets_received || 0}`;
+    $('valVoterErr').textContent = v.last_error || 'None';
+    $('valVoterErr').style.color = v.last_error ? 'var(--err)' : 'var(--muted)';
+
+    recording = !!st.recording;
+    $('btnRecord').textContent = recording ? `■ Stop Recording (${st.recorded_secs.toFixed(1)}s)` : '● Record Audio (WAV)';
+    $('btnRecord').className = recording ? 'recording' : '';
+    $('recSecs').textContent = (st.recorded_secs || 0).toFixed(1);
+    $('btnDlWav').classList.toggle('hidden', !st.has_recording);
+    $('autoRecordTx').checked = !!st.auto_record;
+    $('autoParrotTx').checked = !!st.auto_parrot;
+
+    voterPlaying = !!st.voter_playing;
+    const btnRep = $('btnPlayRepeater');
+    const canSend = !!(st.running && st.has_recording && v.authenticated);
+    btnRep.classList.toggle('hidden', !st.has_recording && !voterPlaying);
+    btnRep.disabled = !canSend && !voterPlaying;
+    btnRep.textContent = voterPlaying ? '■ Stop Repeater TX' : '📡 Send Over Repeater';
+    btnRep.className = voterPlaying ? 'recording' : (btnRep.classList.contains('hidden') ? 'hidden' : '');
+
+    const capSeq = st.capture_seq || 0;
+    if (st.has_recording && !recording && capSeq > 0 && capSeq !== lastCaptureSeq) {
+      lastCaptureSeq = capSeq;
+      const player = $('wavPlayer');
+      player.src = `/api/capture.wav?seq=${capSeq}`; player.load();
+      $('wavPlayerWrap').classList.remove('hidden');
+      if ($('autoPlayTx').checked) player.play().catch(() => {});
+    } else if (!st.has_recording) {
+      $('wavPlayerWrap').classList.add('hidden');
+    }
+
+    iqRecording = !!st.iq_recording;
+    $('btnRecordIQ').textContent = iqRecording ? `■ Stop IQ (${(st.iq_recorded_secs || 0).toFixed(1)}s)` : '● Record Raw IQ (.cu8)';
+    $('btnRecordIQ').className = iqRecording ? 'recording' : '';
+    $('iqRecSecs').textContent = (st.iq_recorded_secs || 0).toFixed(1);
+    $('btnDlIQ').classList.toggle('hidden', !st.has_iq_recording);
+
+    const btnCal = $('btnCalibrateRF'), btnLive = $('btnCalibrateLive');
+    btnCal.disabled = !st.running || !st.live_gain_supported || !!st.calibrating;
+    btnLive.disabled = !st.running || !!st.calibrating;
+    btnCal.textContent = st.calibrating ? '⏳ Calibrating...' : '📡 Idle RF Baseline (Exp)';
+    btnLive.textContent = st.calibrating ? '⏳ Calibrating...' : '🎙️ Live Signal Test (Exp)';
+    $('btnResetDefaults').disabled = !!st.calibrating;
+    $('btnApplyGain').disabled = !st.running || !st.live_gain_supported || !!st.calibrating;
+
+    const expShown = $('chkExperimental').checked;
+    if (st.calibrating && st.calibrate_status) {
+      $('liveCalibText').textContent = '⏳ ' + st.calibrate_status;
+      if (expShown) $('liveCalibText').classList.remove('hidden');
+    } else if (st.live_calibration) {
+      const c = st.live_calibration;
+      $('liveCalibText').textContent = `Live TX Calib: RF ${c.optimal_rf_gain_db.toFixed(1)} dB | Quieting ${c.measured_quieting_db.toFixed(1)} dB | Audio ${c.recommended_audio_gain.toFixed(1)}x`;
+      if (expShown) $('liveCalibText').classList.remove('hidden');
+    } else {
+      $('liveCalibText').textContent = ''; $('liveCalibText').classList.add('hidden');
+    }
+    if (st.rf_baseline) {
+      const b = st.rf_baseline;
+      $('rfBaselineText').classList.remove('hidden');
+      $('rfBaselineText').textContent = `Idle Baseline: ${b.recommended_gain_db.toFixed(1)} dB | WB ${b.wideband_dbfs.toFixed(1)} dBFS | Clip ${b.adc_clip_pct.toFixed(1)}% — ${b.environment_label}`;
+    }
+  }
+
+  // Repeater Finder
+  function applyRepeaterEntry(r, useOutput) {
+    const mhz = useOutput ? r.output_mhz : r.input_mhz;
+    $('freqMHz').value = mhz.toFixed(4);
+    if (r.pl_hz > 0) {
+      const toneStr = r.pl_hz.toFixed(1);
+      const cSel = $('ctcssSelect');
+      if (![...cSel.options].some(o => o.value === toneStr)) {
+        const opt = document.createElement('option'); opt.value = toneStr; opt.textContent = `${toneStr} Hz`; cSel.appendChild(opt);
+      }
+      cSel.value = toneStr; $('synthCtcss').value = toneStr; $('squelchMode').value = 'ctcss';
+    } else {
+      $('ctcssSelect').value = '0'; $('squelchMode').value = 'noise';
+    }
+    $('presetSelect').value = 'custom';
+    $('btnDeletePreset').classList.add('hidden');
+  }
+
+  function renderPresetDropdown(list) {
+    presets = list || [];
+    const curVal = $('presetSelect').value;
+    const pSel = $('presetSelect'); pSel.innerHTML = '';
+    for (const p of presets) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.custom ? `★ ${p.label}` : p.label;
+      pSel.appendChild(opt);
+    }
+    if ([...pSel.options].some(o => o.value === curVal)) pSel.value = curVal;
+    const curObj = presets.find(x => x.id === pSel.value);
+    $('btnDeletePreset').classList.toggle('hidden', !(curObj && curObj.custom));
+  }
+
+  async function saveRepeaterAsPreset(r) {
+    showError('');
+    const isSimplex = Math.abs(r.input_mhz - r.output_mhz) < 0.0005;
+    const mhz = isSimplex ? r.output_mhz : r.input_mhz;
+    const roleTxt = isSimplex ? '' : ' Voter RX';
+    const plTxt = r.pl_hz > 0 ? `, PL ${r.pl_hz.toFixed(1)} Hz` : '';
+    const label = `${r.callsign}${roleTxt} — ${r.city}, ${r.state} (${mhz.toFixed(4)} MHz${plTxt})`;
+    const resp = await fetch('/api/presets/custom', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        label,
+        frequency_hz: Math.round(mhz * 1e6),
+        ctcss_hz: r.pl_hz || 0,
+        squelch_mode: r.pl_hz > 0 ? 'ctcss' : 'noise',
+        notes: `${r.callsign} ${r.city}, ${r.state}`
+      }),
+    });
+    const d = await resp.json();
+    if (!resp.ok) { showError(d.error || 'Could not save preset'); return; }
+    renderPresetDropdown(d.presets);
+    if (d.presets && d.presets.length > 0) {
+      const newest = d.presets.find(p => p.label === label);
+      if (newest) {
+        $('presetSelect').value = newest.id;
+        $('btnDeletePreset').classList.remove('hidden');
+      }
+    }
+    applyRepeaterEntry(r, false);
+  }
+
+  function renderRepeaterList(results, label) {
+    const list = $('rptList'); list.innerHTML = ''; $('rptStatus').textContent = label;
+    if (!results || results.length === 0) { list.innerHTML = '<div class="hint">No repeaters matched.</div>'; return; }
+    for (const r of results) {
+      const row = document.createElement('div'); row.className = 'rpt-item';
+      const meta = document.createElement('div'); meta.className = 'rpt-meta';
+      const title = document.createElement('div'); title.className = 'rpt-title';
+      title.textContent = `${r.callsign}${r.asl_node ? ' [ASL #' + r.asl_node + ']' : ''} · ${r.city}, ${r.state} (${r.band})`;
+      const sub = document.createElement('div'); sub.className = 'rpt-sub';
+      const plTxt = r.pl_hz > 0 ? `PL ${r.pl_hz.toFixed(1)} Hz` : 'CSQ';
+      const isSimplex = Math.abs(r.input_mhz - r.output_mhz) < 0.0005;
+      sub.textContent = isSimplex
+        ? `${r.output_mhz.toFixed(4)} MHz · ${plTxt}${r.notes ? ' · ' + r.notes : ''}`
+        : `In ${r.input_mhz.toFixed(4)} / Out ${r.output_mhz.toFixed(4)} MHz · ${plTxt}${r.notes ? ' · ' + r.notes : ''}`;
+      meta.appendChild(title); meta.appendChild(sub);
+
+      const btns = document.createElement('div'); btns.className = 'rpt-btns';
+      const btnIn = document.createElement('button'); btnIn.type = 'button'; btnIn.className = 'primary';
+      btnIn.textContent = isSimplex ? 'Load Freq' : 'Voter RX (In)';
+      btnIn.addEventListener('click', () => applyRepeaterEntry(r, false));
+      btns.appendChild(btnIn);
+      if (!isSimplex) {
+        const btnOut = document.createElement('button'); btnOut.type = 'button'; btnOut.textContent = 'Monitor (Out)';
+        btnOut.addEventListener('click', () => applyRepeaterEntry(r, true));
+        btns.appendChild(btnOut);
+      }
+      const btnFav = document.createElement('button'); btnFav.type = 'button'; btnFav.textContent = '★ Preset';
+      btnFav.title = 'Save this repeater as a Quick Preset';
+      btnFav.addEventListener('click', () => saveRepeaterAsPreset(r));
+      btns.appendChild(btnFav);
+      row.appendChild(meta); row.appendChild(btns); list.appendChild(row);
+    }
+  }
+
+  let rptSearchTimer = null;
+  async function searchBundledRepeaters(populateStates) {
+    if (!auth.authenticated) return;
+    const q = $('rptQuery').value.trim(), st = $('rptState').value || 'ALL', band = $('rptBand').value || 'all', aslOnly = $('rptAslOnly').checked ? '1' : '0';
+    try {
+      const resp = await fetch(`/api/repeaters/search?q=${encodeURIComponent(q)}&state=${encodeURIComponent(st)}&band=${encodeURIComponent(band)}&asl=${aslOnly}`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (populateStates && data.states) {
+        const sel = $('rptState');
+        sel.innerHTML = '<option value="ALL">All</option>';
+        for (const s of data.states) { const opt = document.createElement('option'); opt.value = s; opt.textContent = s; sel.appendChild(opt); }
+      }
+      const more = data.total_matched > data.count ? ` (top ${data.count} of ${data.total_matched.toLocaleString()})` : '';
+      renderRepeaterList(data.results, `${data.total_matched.toLocaleString()} match(es)${more} · ${data.total_directory.toLocaleString()} offline.`);
+    } catch (e) { $('rptStatus').textContent = 'Search error: ' + String(e); }
+  }
+
+  // Auth modal & Admin UI
+  function openAuthModal() {
+    $('authModalErr').classList.add('hidden');
+    $('loginPass').value = '';
+    if (auth.setup_required) {
+      $('authModalTitle').textContent = '🛡️ Create Initial Admin Account';
+      $('authModalDesc').textContent = 'First-run security setup: create the primary Admin account (password >= 8 characters) to protect configuration and control endpoints.';
+      $('btnSubmitLogin').textContent = 'Create Admin Account';
+      $('setupTokenWrap').classList.toggle('hidden', !!auth.is_local_client);
+    } else {
+      $('authModalTitle').textContent = '🔒 Operator Sign In';
+      $('authModalDesc').textContent = 'Sign in to access Receiver Control, Repeater Finder, Live Audio, and Security Audit Logs.';
+      $('btnSubmitLogin').textContent = 'Sign In';
+      $('setupTokenWrap').classList.add('hidden');
+    }
+    $('authModal').classList.remove('hidden');
+    $('loginUser').focus();
+  }
+
+  async function submitAuth() {
+    $('authModalErr').classList.add('hidden');
+    const username = $('loginUser').value.trim(), password = $('loginPass').value;
+    const url = auth.setup_required ? '/api/auth/bootstrap' : '/api/auth/login';
+    const body = auth.setup_required ? { username, password, setup_token: $('setupTokenInput').value.trim() } : { username, password };
+    $('btnSubmitLogin').disabled = true;
+    try {
+      const resp = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await resp.json();
+      if (!resp.ok) {
+        $('authModalErr').textContent = data.error || 'Authentication failed';
+        $('authModalErr').classList.remove('hidden');
+        return;
+      }
+      $('authModal').classList.add('hidden');
+      await refreshAuthAndBoot();
+      switchTab('config');
+    } catch (e) {
+      $('authModalErr').textContent = String(e);
+      $('authModalErr').classList.remove('hidden');
+    } finally {
+      $('btnSubmitLogin').disabled = false;
+    }
+  }
+
+  async function loadAdminData() {
+    if (!auth.authenticated || auth.role !== 'admin') return;
+    try {
+      const [uR, bR, aR] = await Promise.all([fetch('/api/admin/users'), fetch('/api/admin/bans'), fetch('/api/admin/audit')]);
+      if (uR.ok) renderUsers((await uR.json()).users || []);
+      if (bR.ok) renderBans((await bR.json()).bans || []);
+      if (aR.ok) { auditCache = (await aR.json()).events || []; renderAudit(); }
+    } catch (e) { showError('Admin load error: ' + String(e)); }
+  }
+
+  function renderUsers(users) {
+    const tb = $('tblUsers'); tb.innerHTML = '';
+    for (const u of users) {
+      const tr = document.createElement('tr');
+      const last = u.last_login_at ? u.last_login_at.replace('T', ' ').slice(0, 19) : 'Never';
+      tr.innerHTML = `<td>${u.username}</td><td><span class="badge ${u.role === 'admin' ? 'b-info' : 'b-ok'}">${u.role}</span></td><td>${last}</td><td></td>`;
+      const td = tr.lastElementChild;
+      const btnDel = document.createElement('button'); btnDel.type = 'button'; btnDel.className = 'danger';
+      btnDel.style.cssText = 'padding:3px 8px;min-height:26px;font-size:0.72rem;'; btnDel.textContent = 'Delete';
+      btnDel.addEventListener('click', async () => {
+        if (!confirm(`Delete user "${u.username}"?`)) return;
+        const resp = await fetch(`/api/admin/users?username=${encodeURIComponent(u.username)}`, { method: 'DELETE' });
+        const d = await resp.json();
+        if (!resp.ok) { showError(d.error || 'Delete failed'); return; }
+        renderUsers(d.users || []);
+      });
+      td.appendChild(btnDel);
+      tb.appendChild(tr);
+    }
+  }
+
+  function renderBans(bans) {
+    const tb = $('tblBans'); tb.innerHTML = '';
+    if (!bans.length) { tb.innerHTML = '<tr><td colspan="4" style="color:var(--muted)">No IPs currently blocked.</td></tr>'; return; }
+    for (const b of bans) {
+      const tr = document.createElement('tr');
+      const exp = b.expires_at ? b.expires_at.replace('T', ' ').slice(0, 19) : '';
+      tr.innerHTML = `<td>${b.ip}</td><td>${b.reason}</td><td>${exp}</td><td></td>`;
+      const btn = document.createElement('button'); btn.type = 'button';
+      btn.style.cssText = 'padding:3px 8px;min-height:26px;font-size:0.72rem;'; btn.textContent = 'Unblock';
+      btn.addEventListener('click', async () => {
+        const resp = await fetch('/api/admin/bans/unblock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: b.ip }) });
+        if (resp.ok) renderBans((await resp.json()).bans || []);
+      });
+      tr.lastElementChild.appendChild(btn);
+      tb.appendChild(tr);
+    }
+  }
+
+  function renderAudit() {
+    const q = ($('auditFilter').value || '').toLowerCase().trim();
+    const tb = $('tblAudit'); tb.innerHTML = '';
+    const rows = q ? auditCache.filter(e => `${e.type} ${e.user || ''} ${e.ip} ${e.details || ''} ${e.path || ''}`.toLowerCase().includes(q)) : auditCache;
+    if (!rows.length) { tb.innerHTML = '<tr><td colspan="5" style="color:var(--muted)">No audit events match.</td></tr>'; return; }
+    for (const ev of rows) {
+      const tr = document.createElement('tr');
+      const cls = (ev.type === 'ip_blocked' || ev.type === 'vuln_probe' || ev.type === 'login_fail') ? 'b-err'
+        : (ev.type === 'config_changed' || ev.type === 'gain_changed' || ev.type === 'defaults_reset' || ev.type === 'repeater_tx') ? 'b-warn'
+        : (ev.type === 'login_ok' || ev.type === 'user_created') ? 'b-ok' : 'b-info';
+      const ts = (ev.timestamp || '').replace('T', ' ').slice(0, 19);
+      const td1 = document.createElement('td'); td1.textContent = ts;
+      const td2 = document.createElement('td'); td2.innerHTML = `<span class="badge ${cls}">${ev.type}</span>`;
+      const td3 = document.createElement('td'); td3.textContent = ev.user || 'public';
+      const td4 = document.createElement('td'); td4.textContent = ev.ip || '';
+      const td5 = document.createElement('td'); td5.textContent = ev.details || ev.path || '';
+      tr.append(td1, td2, td3, td4, td5);
+      tb.appendChild(tr);
+    }
+  }
+
+  function connectStreams() {
+    if (publicES) { publicES.close(); publicES = null; }
+    if (privateES) { privateES.close(); privateES = null; }
+    if (auth.authenticated) {
+      privateES = new EventSource('/api/events');
+      privateES.onmessage = (ev) => updateUI(JSON.parse(ev.data));
+    } else {
+      publicES = new EventSource('/api/public/events');
+      publicES.onmessage = (ev) => updateTelemetryCommon(JSON.parse(ev.data));
+    }
+  }
+
+  async function loadProtectedConsole() {
+    if (!auth.authenticated || configLoaded) return;
+    const [pResp, sResp] = await Promise.all([fetch('/api/presets'), fetch('/api/state')]);
+    if (!pResp.ok || !sResp.ok) return;
+    const pData = await pResp.json(), sData = await sResp.json();
+    renderPresetDropdown(pData.presets);
+    const cSel = $('ctcssSelect'); cSel.innerHTML = '<option value="0">None (Carrier / Noise Squelch Only)</option>';
+    for (const tone of pData.ctcss_tones) {
+      const opt = document.createElement('option'); opt.value = tone.toFixed(1);
+      opt.textContent = `${tone.toFixed(1)} Hz`; cSel.appendChild(opt);
+    }
+    populateForm(sData.config);
+    if (sData.config_path) $('cfgSaveHint').textContent = `Config: ${sData.config_path}`;
+    updateUI(sData.state);
+    configLoaded = true;
+    searchBundledRepeaters(true);
+  }
+
+  async function refreshAuthAndBoot() {
+    const aResp = await fetch('/api/auth/status');
+    auth = await aResp.json();
+    $('tabBtnConfig').classList.toggle('hidden', !auth.authenticated);
+    $('tabBtnManual').classList.toggle('hidden', !auth.authenticated);
+    $('tabBtnAdmin').classList.toggle('hidden', !(auth.authenticated && auth.role === 'admin' && auth.auth_enabled));
+    $('expToggleWrap').classList.toggle('hidden', !auth.authenticated);
+    $('btnOpenLogin').classList.toggle('hidden', auth.authenticated);
+    $('btnOpenLogin').textContent = auth.setup_required ? '🛡️ Setup Initial Admin' : '🔒 Operator Sign In';
+    $('btnLogout').classList.toggle('hidden', !(auth.authenticated && auth.auth_enabled));
+    if (auth.authenticated && auth.auth_enabled) {
+      $('authUserBadge').textContent = `${auth.username} (${auth.role})`;
+      $('authUserBadge').classList.remove('hidden');
+    } else {
+      $('authUserBadge').classList.add('hidden');
+    }
+    if (!auth.authenticated && activeTab !== 'monitor') switchTab('monitor');
+    applyExperimentalVisibility();
+    connectStreams();
+    if (auth.authenticated) {
+      await loadProtectedConsole();
+    } else {
+      const pub = await (await fetch('/api/public/state')).json();
+      updateTelemetryCommon(pub);
+    }
+  }
+
+  // Event wiring
+  $('btnOpenLogin').addEventListener('click', openAuthModal);
+  $('btnCancelLogin').addEventListener('click', () => $('authModal').classList.add('hidden'));
+  $('btnSubmitLogin').addEventListener('click', submitAuth);
+  $('loginPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitAuth(); });
+  $('btnLogout').addEventListener('click', async () => {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    configLoaded = false;
+    await refreshAuthAndBoot();
+  });
+
+  $('btnCreateUser').addEventListener('click', async () => {
+    showError('');
+    const resp = await fetch('/api/admin/users', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: $('newUser').value.trim(), password: $('newPass').value, role: $('newRole').value }),
+    });
+    const d = await resp.json();
+    if (!resp.ok) { showError(d.error || 'Failed to create user'); return; }
+    $('newUser').value = ''; $('newPass').value = '';
+    renderUsers(d.users || []);
+    loadAdminData();
+  });
+  $('btnRefreshAdmin').addEventListener('click', loadAdminData);
+  $('auditFilter').addEventListener('input', renderAudit);
+
+  $('rptQuery').addEventListener('input', () => { clearTimeout(rptSearchTimer); rptSearchTimer = setTimeout(() => searchBundledRepeaters(false), 100); });
+  $('rptState').addEventListener('change', () => searchBundledRepeaters(false));
+  $('rptBand').addEventListener('change', () => searchBundledRepeaters(false));
+  $('rptAslOnly').addEventListener('change', () => searchBundledRepeaters(false));
+  $('chkExperimental').addEventListener('change', () => {
+    try { localStorage.setItem('sdrVoterExp', $('chkExperimental').checked ? '1' : '0'); } catch (_) {}
+    applyExperimentalVisibility();
+  });
+  $('sdrBackend').addEventListener('change', () => { updateBackendVisibility(); updateVoterHint(); });
+  $('voterEnabled').addEventListener('change', updateVoterHint);
+  $('voterHost').addEventListener('input', updateVoterHint);
+  $('voterClientPass').addEventListener('input', updateVoterHint);
+  $('exportSecrets').addEventListener('change', () => { $('btnExportCfg').href = $('exportSecrets').checked ? '/api/config.toml?include_secrets=1' : '/api/config.toml'; });
+
+  $('btnImportCfg').addEventListener('click', () => { $('fileImportCfg').value = ''; $('fileImportCfg').click(); });
+  $('fileImportCfg').addEventListener('change', async (ev) => {
+    const file = ev.target.files && ev.target.files[0]; if (!file) return;
+    showError('');
+    const resp = await fetch('/api/config/import', { method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: await file.text() });
+    const data = await resp.json();
+    if (!resp.ok) { showError('Import failed: ' + (data.error || resp.statusText)); return; }
+    populateForm(data.config); updateUI(data.state);
+  });
+
+  $('themeSelect').addEventListener('change', () => applyTheme($('themeSelect').value));
+  $('btnDeletePreset').addEventListener('click', async () => {
+    const id = $('presetSelect').value; if (!id) return;
+    const resp = await fetch(`/api/presets/custom?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (resp.ok) {
+      const d = await resp.json();
+      renderPresetDropdown(d.presets);
+    }
+  });
+  $('presetSelect').addEventListener('change', () => {
+    const p = presets.find(x => x.id === $('presetSelect').value); if (!p) return;
+    $('btnDeletePreset').classList.toggle('hidden', !p.custom);
+    if (p.frequency_hz > 0) {
+      $('freqMHz').value = (p.frequency_hz / 1e6).toFixed(4);
+      $('ctcssSelect').value = p.ctcss_hz > 0 ? p.ctcss_hz.toFixed(1) : '0';
+      if (p.ctcss_hz > 0) $('synthCtcss').value = p.ctcss_hz.toFixed(1);
+      if (p.squelch_mode) $('squelchMode').value = p.squelch_mode;
+    }
+  });
+  $('ctcssSelect').addEventListener('change', () => {
+    const val = parseFloat($('ctcssSelect').value) || 0;
+    if (val > 0) { $('squelchMode').value = 'ctcss'; $('synthCtcss').value = val.toFixed(1); }
+    else if ($('squelchMode').value === 'ctcss') $('squelchMode').value = 'noise';
+  });
+
+  $('btnStart').addEventListener('click', async () => {
+    showError('');
+    const cfg = readFormConfig();
+    if (cfg.sdr.backend === 'synth' && cfg.voter.enabled && !confirm('Synthetic Bench Generator + Voter enabled will send test tones to your repeater! Continue?')) return;
+    const resp = await fetch('/api/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ config: cfg }) });
+    const data = await resp.json();
+    if (!resp.ok) { showError(data.error || 'Failed to start'); return; }
+    currentCfg = data.config; updateUI(data.state);
+  });
+  $('btnStop').addEventListener('click', async () => { showError(''); const d = await (await fetch('/api/stop', { method: 'POST' })).json(); updateUI(d.state); });
+  $('btnRecord').addEventListener('click', async () => updateUI(await (await fetch(recording ? '/api/capture/stop' : '/api/capture/start', { method: 'POST' })).json()));
+  $('autoRecordTx').addEventListener('change', async () => updateUI(await (await fetch('/api/capture/auto', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: $('autoRecordTx').checked }) })).json()));
+  $('autoParrotTx').addEventListener('change', async () => updateUI(await (await fetch('/api/capture/parrot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: $('autoParrotTx').checked }) })).json()));
+  $('btnPlayRepeater').addEventListener('click', async () => {
+    showError('');
+    const resp = await fetch(voterPlaying ? '/api/capture/stop-voter' : '/api/capture/play-voter', { method: 'POST' });
+    const d = await resp.json(); if (!resp.ok) { showError(d.error || 'Playback failed'); return; } updateUI(d);
+  });
+  $('btnRecordIQ').addEventListener('click', async () => updateUI(await (await fetch(iqRecording ? '/api/iq/stop' : '/api/iq/start', { method: 'POST' })).json()));
+
+  $('btnApplyGain').addEventListener('click', async () => {
+    showError('');
+    const resp = await fetch('/api/gain', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gain_mode: $('gainMode').value, gain_db: parseFloat($('gainDB').value) || 0, gain_max_db: parseFloat($('gainMaxDB').value) || 40.2 }) });
+    const d = await resp.json(); if (!resp.ok) { showError(d.error || 'Gain update failed'); return; } currentCfg = d.config; updateUI(d.state);
+  });
+
+  $('btnResetDefaults').addEventListener('click', async () => {
+    showError('');
+    const resp = await fetch('/api/config/reset-defaults', { method: 'POST' });
+    const d = await resp.json(); if (!resp.ok) { showError(d.error || 'Reset failed'); return; }
+    populateForm(d.config); updateUI(d.state);
+    $('rfBaselineText').classList.remove('hidden');
+    $('rfBaselineText').textContent = 'Defaults restored.';
+  });
+
+  $('btnCalibrateRF').addEventListener('click', async () => {
+    showError(''); $('btnCalibrateRF').disabled = true; $('btnCalibrateLive').disabled = true;
+    $('rfBaselineText').textContent = 'Probing idle RF environment across gain steps up to 40.2 dB (do not transmit)...';
+    try {
+      const resp = await fetch('/api/rf/calibrate', { method: 'POST' });
+      const d = await resp.json();
+      if (!resp.ok) { showError(d.error || 'Calibration failed'); $('rfBaselineText').textContent = 'Idle RF calibration did not complete.'; return; }
+      populateForm(d.config); updateUI(d.state);
+    } catch (e) { showError(String(e)); } finally { $('btnCalibrateRF').disabled = false; $('btnCalibrateLive').disabled = false; }
+  });
+
+  $('btnCalibrateLive').addEventListener('click', async () => {
+    showError(''); $('btnCalibrateRF').disabled = true; $('btnCalibrateLive').disabled = true;
+    $('liveCalibText').classList.remove('hidden'); $('liveCalibText').textContent = '⏳ Waiting for live TX... Key up and speak for 4–6 seconds!';
+    try {
+      const resp = await fetch('/api/rf/calibrate-live', { method: 'POST' });
+      const d = await resp.json();
+      if (!resp.ok) { showError(d.error || 'Live calibration failed'); $('liveCalibText').textContent = ''; return; }
+      populateForm(d.config); updateUI(d.state);
+    } catch (e) { showError(String(e)); } finally { $('btnCalibrateRF').disabled = false; $('btnCalibrateLive').disabled = false; }
+  });
+
+  // Live Browser Web Audio Monitor
+  let audioCtx = null, audioAbort = null;
+  $('btnListen').addEventListener('click', async () => {
+    if (audioAbort) { audioAbort.abort(); audioAbort = null; if (audioCtx) { await audioCtx.close(); audioCtx = null; } $('btnListen').textContent = '🔊 Listen Live'; return; }
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 8000 });
+      audioAbort = new AbortController(); $('btnListen').textContent = '🔇 Mute Audio';
+      const resp = await fetch('/api/audio.pcm', { signal: audioAbort.signal });
+      const reader = resp.body.getReader();
+      let nextTime = audioCtx.currentTime + 0.08, leftover = new Uint8Array(0);
+      while (true) {
+        const { value, done } = await reader.read(); if (done) break;
+        const merged = new Uint8Array(leftover.length + value.length); merged.set(leftover); merged.set(value, leftover.length);
+        const usable = merged.length - (merged.length % 2); leftover = merged.slice(usable);
+        const samples = usable / 2; if (samples === 0) continue;
+        const buf = audioCtx.createBuffer(1, samples, 8000); const ch = buf.getChannelData(0);
+        const view = new DataView(merged.buffer, merged.byteOffset, usable);
+        for (let i = 0; i < samples; i++) ch[i] = view.getInt16(i * 2, true) / 32768.0;
+        const src = audioCtx.createBufferSource(); src.buffer = buf; src.connect(audioCtx.destination);
+        const now = audioCtx.currentTime; if (nextTime < now + 0.02 || nextTime > now + 0.85) nextTime = now + 0.12;
+        src.start(nextTime); nextTime += buf.duration;
+      }
+    } catch (e) { if (e.name !== 'AbortError') showError('Audio monitor: ' + e.message); }
+    finally { audioAbort = null; $('btnListen').textContent = '🔊 Listen Live'; }
+  });
+
+  try {
+    $('chkExperimental').checked = localStorage.getItem('sdrVoterExp') === '1';
+    applyTheme(localStorage.getItem('sdrVoterTheme') || 'midnight');
+  } catch (_) {}
+  refreshAuthAndBoot().catch(e => showError('Init failed: ' + e.message));
+})();
+</script>
+</body>
+</html>

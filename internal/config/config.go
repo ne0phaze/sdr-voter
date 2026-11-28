@@ -1,0 +1,872 @@
+package config
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+const DefaultConfigPath = "/etc/sdr-voter/sdr-voter.toml"
+
+// Config holds the complete sdr-voter runtime configuration.
+type Config struct {
+	SDR       SDRConfig       `json:"sdr"`
+	DSP       DSPConfig       `json:"dsp"`
+	Squelch   SquelchConfig   `json:"squelch"`
+	Audio     AudioConfig     `json:"audio"`
+	Voter     VoterConfig     `json:"voter"`
+	Telemetry TelemetryConfig `json:"telemetry"`
+}
+
+type SDRConfig struct {
+	Backend        string  `json:"backend"`
+	FrequencyHz    int64   `json:"frequency_hz"`
+	OffsetHz       int     `json:"offset_hz"` // Hardware IF offset tuning (Hz, e.g. 53000) to avoid 0 Hz DC spike & ADC-clip harmonics
+	SampleRateHz   int     `json:"sample_rate_hz"`
+	GainMode       string  `json:"gain_mode"` // "smart_auto", "manual", "hw_agc"
+	GainDB         float64 `json:"gain_db"`
+	GainMaxDB      float64 `json:"gain_max_db"`
+	PPM            int     `json:"ppm"`
+	DeviceIndex    int     `json:"device_index"`
+	RTLSDRBin      string  `json:"rtl_sdr_bin"`
+	RTLTCPAddr     string  `json:"rtl_tcp_addr"`
+	FilePath       string  `json:"file_path"`
+	FileFormat     string  `json:"file_format"`
+	FileLoop       bool    `json:"file_loop"`
+	SynthProfile   string  `json:"synth_profile"`
+	SynthCTCSSHz   float64 `json:"synth_ctcss_hz"`
+	SynthVoiceHz   float64 `json:"synth_voice_hz"`
+	SynthSNRDB     float64 `json:"synth_snr_db"`
+	SynthKeyOnSec  float64 `json:"synth_key_on_sec"`
+	SynthKeyOffSec float64 `json:"synth_key_off_sec"`
+}
+
+type DSPConfig struct {
+	ChannelBWHz    float64 `json:"channel_bw_hz"`
+	MaxDeviationHz float64 `json:"max_deviation_hz"`
+	Deemphasis     bool    `json:"deemphasis"`
+	HighpassHz     float64 `json:"highpass_hz"`
+	AudioGain      float64 `json:"audio_gain"`
+	AudioAGC       bool    `json:"audio_agc"`
+	TargetDevHz    float64 `json:"target_dev_hz"`
+	AGCMaxBoostDB  float64 `json:"agc_max_boost_db"`
+	AGCMaxCutDB    float64 `json:"agc_max_cut_db"`
+}
+
+type SquelchConfig struct {
+	Mode             string  `json:"mode"`
+	CTCSSHz          float64 `json:"ctcss_hz"`
+	CTCSSToleranceHz float64 `json:"ctcss_tolerance_hz"`
+	CTCSSMinSNRDB    float64 `json:"ctcss_min_snr_db"`
+	CarrierOpenDBFS  float64 `json:"carrier_open_dbfs"`
+	CarrierCloseDBFS float64 `json:"carrier_close_dbfs"`
+	QuietingOpenDB   float64 `json:"quieting_open_db"`
+	QuietingCloseDB  float64 `json:"quieting_close_db"`
+	QuietingMaxDB    float64 `json:"quieting_max_db"`
+	AttackMs         int     `json:"attack_ms"`
+	HangMs           int     `json:"hang_ms"`
+	NoiseRefAuto     bool    `json:"noise_ref_auto"`
+}
+
+type AudioConfig struct {
+	Sink       string `json:"sink"`
+	OutputPath string `json:"output_path"`
+	Gated      bool   `json:"gated"`
+}
+
+type VoterConfig struct {
+	Enabled        bool   `json:"enabled"`
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	ClientPassword string `json:"client_password"`
+	HostPassword   string `json:"host_password"`
+	GeneralPurpose bool   `json:"general_purpose"`
+	TimingMode     string `json:"timing_mode"`
+}
+
+type TelemetryConfig struct {
+	PrintIntervalMs int    `json:"print_interval_ms"`
+	RingBufferSize  int    `json:"ring_buffer_size"`
+	WebEnabled      bool   `json:"web_enabled"`
+	WebListen       string `json:"web_listen"`
+}
+
+// Default returns a sane Phase 1 prototype default configuration.
+func Default() Config {
+	return Config{
+		SDR: SDRConfig{
+			Backend:        "synth",
+			FrequencyHz:    146520000,
+			OffsetHz:       53000,
+			SampleRateHz:   288000,
+			GainMode:       "manual",
+			GainDB:         36.4,
+			GainMaxDB:      40.2,
+			PPM:            0,
+			DeviceIndex:    0,
+			RTLSDRBin:      "rtl_sdr",
+			RTLTCPAddr:     "127.0.0.1:1234",
+			FileFormat:     "cu8",
+			FileLoop:       true,
+			SynthProfile:   "keyed_tone",
+			SynthCTCSSHz:   100.0,
+			SynthVoiceHz:   1000.0,
+			SynthSNRDB:     22.0,
+			SynthKeyOnSec:  3.0,
+			SynthKeyOffSec: 2.0,
+		},
+		DSP: DSPConfig{
+			ChannelBWHz:    12500.0,
+			MaxDeviationHz: 5000.0,
+			Deemphasis:     false,
+			HighpassHz:     300.0,
+			AudioGain:      1.0,
+			AudioAGC:       false,
+			TargetDevHz:    2500.0,
+			AGCMaxBoostDB:  6.0,
+			AGCMaxCutDB:    10.0,
+		},
+		Squelch: SquelchConfig{
+			Mode:             "noise",
+			CTCSSHz:          0.0,
+			CTCSSToleranceHz: 1.5,
+			CTCSSMinSNRDB:    6.0,
+			CarrierOpenDBFS:  -65.0,
+			CarrierCloseDBFS: -68.0,
+			QuietingOpenDB:   6.0,
+			QuietingCloseDB:  3.5,
+			QuietingMaxDB:    30.0,
+			AttackMs:         40,
+			HangMs:           250,
+			NoiseRefAuto:     true,
+		},
+		Audio: AudioConfig{
+			Sink:  "null",
+			Gated: true,
+		},
+		Voter: VoterConfig{
+			Enabled:        false,
+			Host:           "127.0.0.1",
+			Port:           1667,
+			GeneralPurpose: true,
+			TimingMode:     "general_purpose",
+		},
+		Telemetry: TelemetryConfig{
+			PrintIntervalMs: 250,
+			RingBufferSize:  600,
+			WebEnabled:      false,
+			WebListen:       "0.0.0.0:8080",
+		},
+	}
+}
+
+// LoadFile reads a TOML config file on top of Default() and validates it.
+func LoadFile(path string) (Config, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Default(), fmt.Errorf("open config %q: %w", path, err)
+	}
+	defer f.Close()
+	return ParseTOML(f, path, Default())
+}
+
+// ParseTOML parses TOML configuration on top of base and validates the result.
+func ParseTOML(r io.Reader, sourceName string, base Config) (Config, error) {
+	cfg := base
+	if sourceName == "" {
+		sourceName = "config.toml"
+	}
+	section := ""
+	scanner := bufio.NewScanner(r)
+	lineNo := 0
+	for scanner.Scan() {
+		lineNo++
+		line := stripTOMLComment(scanner.Text())
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
+			continue
+		}
+		eq := strings.IndexByte(line, '=')
+		if eq < 0 {
+			return cfg, fmt.Errorf("%s:%d: expected key = value", sourceName, lineNo)
+		}
+		key := strings.ToLower(strings.TrimSpace(line[:eq]))
+		val := strings.TrimSpace(line[eq+1:])
+		if err := cfg.applyKey(section, key, val); err != nil {
+			return cfg, fmt.Errorf("%s:%d: %w", sourceName, lineNo, err)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return cfg, fmt.Errorf("read config %q: %w", sourceName, err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+// UserConfigPath returns the per-user persistent config path (e.g. %APPDATA%\sdr-voter\sdr-voter.toml
+// on Windows or ~/.config/sdr-voter/sdr-voter.toml on Linux) so upgrades preserve settings automatically.
+func UserConfigPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil || strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	return filepath.Join(dir, "sdr-voter", "sdr-voter.toml")
+}
+
+// ResolveAutoConfigPath returns an existing config path to auto-load and the persistent
+// path where Web GUI saves should be written.
+// Always prioritizes UserConfigPath() (%APPDATA%\sdr-voter\sdr-voter.toml or
+// ~/.config/sdr-voter/sdr-voter.toml) first so user settings survive restarts and reinstalls
+// even when an installer places a default sdr-voter.toml next to the binary.
+func ResolveAutoConfigPath() (loadPath string, savePath string) {
+	savePath = UserConfigPath()
+	if savePath != "" {
+		if info, err := os.Stat(savePath); err == nil && !info.IsDir() {
+			return savePath, savePath
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		localPath := filepath.Join(filepath.Dir(exe), "sdr-voter.toml")
+		if info, err := os.Stat(localPath); err == nil && !info.IsDir() {
+			if savePath == "" {
+				savePath = localPath
+			}
+			return localPath, savePath
+		}
+	}
+	return "", savePath
+}
+
+// ResetTuningDefaults resets RF gain, IQ sample rate, DSP/audio, and squelch thresholds
+// back to proven out-of-the-box manual defaults while preserving backend, frequency,
+// PL tone, squelch mode, and AllStarLink voter settings.
+func ResetTuningDefaults(c Config) Config {
+	def := Default()
+	c.SDR.OffsetHz = def.SDR.OffsetHz
+	c.SDR.SampleRateHz = def.SDR.SampleRateHz
+	c.SDR.GainMode = def.SDR.GainMode
+	c.SDR.GainDB = def.SDR.GainDB
+	c.SDR.GainMaxDB = def.SDR.GainMaxDB
+	c.SDR.PPM = def.SDR.PPM
+
+	c.DSP = def.DSP
+
+	c.Squelch.CarrierOpenDBFS = def.Squelch.CarrierOpenDBFS
+	c.Squelch.CarrierCloseDBFS = def.Squelch.CarrierCloseDBFS
+	c.Squelch.QuietingOpenDB = def.Squelch.QuietingOpenDB
+	c.Squelch.QuietingCloseDB = def.Squelch.QuietingCloseDB
+	c.Squelch.QuietingMaxDB = def.Squelch.QuietingMaxDB
+	c.Squelch.AttackMs = def.Squelch.AttackMs
+	c.Squelch.HangMs = def.Squelch.HangMs
+	c.Squelch.NoiseRefAuto = def.Squelch.NoiseRefAuto
+	return c
+}
+
+// SaveFile writes cfg as TOML to path, creating parent directories if needed.
+func SaveFile(path string, cfg Config, includeSecrets bool) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("config save path is empty")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create config directory: %w", err)
+	}
+	data := []byte(FormatTOML(cfg, includeSecrets))
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return fmt.Errorf("write config %q: %w", path, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		// Fallback for Windows if destination exists and Rename fails on some filesystems.
+		_ = os.Remove(tmp)
+		if werr := os.WriteFile(path, data, 0o600); werr != nil {
+			return fmt.Errorf("write config %q: %w", path, werr)
+		}
+	}
+	return nil
+}
+
+// FormatTOML serializes Config into a valid sdr-voter.toml document.
+func FormatTOML(c Config, includeSecrets bool) string {
+	clientPass := ""
+	hostPass := ""
+	if includeSecrets {
+		clientPass = c.Voter.ClientPassword
+		hostPass = c.Voter.HostPassword
+	}
+	return fmt.Sprintf(`# Generated by sdr-voter
+
+[sdr]
+backend = %q
+frequency_hz = %d
+offset_hz = %d
+sample_rate_hz = %d
+gain_mode = %q
+gain_db = %.1f
+gain_max_db = %.1f
+ppm = %d
+device_index = %d
+rtl_sdr_bin = %q
+rtl_tcp_addr = %q
+file_path = %q
+file_format = %q
+file_loop = %t
+synth_profile = %q
+synth_ctcss_hz = %.1f
+synth_voice_hz = %.1f
+synth_snr_db = %.1f
+synth_key_on_sec = %.1f
+synth_key_off_sec = %.1f
+
+[dsp]
+channel_bw_hz = %.1f
+max_deviation_hz = %.1f
+deemphasis = %t
+highpass_hz = %.1f
+audio_gain = %.2f
+audio_agc = %t
+target_dev_hz = %.1f
+agc_max_boost_db = %.1f
+agc_max_cut_db = %.1f
+
+[squelch]
+mode = %q
+ctcss_hz = %.1f
+ctcss_tolerance_hz = %.1f
+ctcss_min_snr_db = %.1f
+carrier_open_dbfs = %.1f
+carrier_close_dbfs = %.1f
+quieting_open_db = %.1f
+quieting_close_db = %.1f
+quieting_max_db = %.1f
+attack_ms = %d
+hang_ms = %d
+noise_ref_auto = %t
+
+[audio]
+sink = %q
+output_path = %q
+gated = %t
+
+[voter]
+enabled = %t
+host = %q
+port = %d
+client_password = %q
+host_password = %q
+general_purpose = %t
+timing_mode = %q
+
+[telemetry]
+print_interval_ms = %d
+ring_buffer_size = %d
+web_enabled = %t
+web_listen = %q
+`,
+		c.SDR.Backend, c.SDR.FrequencyHz, c.SDR.OffsetHz, c.SDR.SampleRateHz, c.SDR.GainMode, c.SDR.GainDB, c.SDR.GainMaxDB, c.SDR.PPM,
+		c.SDR.DeviceIndex, c.SDR.RTLSDRBin, c.SDR.RTLTCPAddr, c.SDR.FilePath, c.SDR.FileFormat, c.SDR.FileLoop,
+		c.SDR.SynthProfile, c.SDR.SynthCTCSSHz, c.SDR.SynthVoiceHz, c.SDR.SynthSNRDB, c.SDR.SynthKeyOnSec, c.SDR.SynthKeyOffSec,
+		c.DSP.ChannelBWHz, c.DSP.MaxDeviationHz, c.DSP.Deemphasis, c.DSP.HighpassHz, c.DSP.AudioGain,
+		c.DSP.AudioAGC, c.DSP.TargetDevHz, c.DSP.AGCMaxBoostDB, c.DSP.AGCMaxCutDB,
+		c.Squelch.Mode, c.Squelch.CTCSSHz, c.Squelch.CTCSSToleranceHz, c.Squelch.CTCSSMinSNRDB,
+		c.Squelch.CarrierOpenDBFS, c.Squelch.CarrierCloseDBFS, c.Squelch.QuietingOpenDB, c.Squelch.QuietingCloseDB, c.Squelch.QuietingMaxDB,
+		c.Squelch.AttackMs, c.Squelch.HangMs, c.Squelch.NoiseRefAuto,
+		c.Audio.Sink, c.Audio.OutputPath, c.Audio.Gated,
+		c.Voter.Enabled, c.Voter.Host, c.Voter.Port, clientPass, hostPass, c.Voter.GeneralPurpose, c.Voter.TimingMode,
+		c.Telemetry.PrintIntervalMs, c.Telemetry.RingBufferSize, c.Telemetry.WebEnabled, c.Telemetry.WebListen,
+	)
+}
+
+func (c *Config) applyKey(section, key, raw string) error {
+	switch section {
+	case "sdr":
+		switch key {
+		case "backend":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.Backend = strings.ToLower(s)
+		case "frequency_hz":
+			v, err := parseInt64(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.FrequencyHz = v
+		case "offset_hz":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.OffsetHz = v
+		case "sample_rate_hz":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.SampleRateHz = v
+		case "gain_mode":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.GainMode = strings.ToLower(s)
+		case "gain_db":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.GainDB = v
+		case "gain_max_db":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.GainMaxDB = v
+		case "ppm":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.PPM = v
+		case "device_index":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.DeviceIndex = v
+		case "rtl_sdr_bin":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.RTLSDRBin = s
+		case "rtl_tcp_addr":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.RTLTCPAddr = s
+		case "file_path":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.FilePath = s
+		case "file_format":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.FileFormat = strings.ToLower(s)
+		case "file_loop":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.FileLoop = v
+		case "synth_profile":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.SynthProfile = strings.ToLower(s)
+		case "synth_ctcss_hz":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.SynthCTCSSHz = v
+		case "synth_voice_hz":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.SynthVoiceHz = v
+		case "synth_snr_db":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.SynthSNRDB = v
+		case "synth_key_on_sec":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.SynthKeyOnSec = v
+		case "synth_key_off_sec":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.SynthKeyOffSec = v
+		default:
+			return fmt.Errorf("unknown key %s.%s", section, key)
+		}
+	case "dsp":
+		switch key {
+		case "channel_bw_hz":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.DSP.ChannelBWHz = v
+		case "max_deviation_hz":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.DSP.MaxDeviationHz = v
+		case "deemphasis":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.DSP.Deemphasis = v
+		case "highpass_hz":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.DSP.HighpassHz = v
+		case "audio_gain":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.DSP.AudioGain = v
+		case "audio_agc":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.DSP.AudioAGC = v
+		case "target_dev_hz":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.DSP.TargetDevHz = v
+		case "agc_max_boost_db":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.DSP.AGCMaxBoostDB = v
+		case "agc_max_cut_db":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.DSP.AGCMaxCutDB = v
+		default:
+			return fmt.Errorf("unknown key %s.%s", section, key)
+		}
+	case "squelch":
+		switch key {
+		case "mode":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.Mode = strings.ToLower(s)
+		case "ctcss_hz":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.CTCSSHz = v
+		case "ctcss_tolerance_hz":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.CTCSSToleranceHz = v
+		case "ctcss_min_snr_db":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.CTCSSMinSNRDB = v
+		case "carrier_open_dbfs":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.CarrierOpenDBFS = v
+		case "carrier_close_dbfs":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.CarrierCloseDBFS = v
+		case "quieting_open_db":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.QuietingOpenDB = v
+		case "quieting_close_db":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.QuietingCloseDB = v
+		case "quieting_max_db":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.QuietingMaxDB = v
+		case "attack_ms":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.AttackMs = v
+		case "hang_ms":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.HangMs = v
+		case "noise_ref_auto":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.NoiseRefAuto = v
+		default:
+			return fmt.Errorf("unknown key %s.%s", section, key)
+		}
+	case "audio":
+		switch key {
+		case "sink":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Audio.Sink = strings.ToLower(s)
+		case "output_path":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Audio.OutputPath = s
+		case "gated":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Audio.Gated = v
+		default:
+			return fmt.Errorf("unknown key %s.%s", section, key)
+		}
+	case "voter":
+		switch key {
+		case "enabled":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.Enabled = v
+		case "host":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.Host = s
+		case "port":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.Port = v
+		case "client_password":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.ClientPassword = s
+		case "host_password":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.HostPassword = s
+		case "general_purpose":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.GeneralPurpose = v
+		case "timing_mode":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.TimingMode = strings.ToLower(s)
+		default:
+			return fmt.Errorf("unknown key %s.%s", section, key)
+		}
+	case "telemetry":
+		switch key {
+		case "print_interval_ms":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.Telemetry.PrintIntervalMs = v
+		case "ring_buffer_size":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.Telemetry.RingBufferSize = v
+		case "web_enabled":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Telemetry.WebEnabled = v
+		case "web_listen":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Telemetry.WebListen = s
+		default:
+			return fmt.Errorf("unknown key %s.%s", section, key)
+		}
+	default:
+		return fmt.Errorf("unknown section [%s]", section)
+	}
+	return nil
+}
+
+// Validate checks configuration values for consistency.
+func (c Config) Validate() error {
+	switch c.SDR.Backend {
+	case "synth", "file", "rtl_tcp", "rtlsdr":
+	default:
+		return fmt.Errorf("invalid sdr.backend %q (expected synth, file, rtl_tcp, or rtlsdr)", c.SDR.Backend)
+	}
+	if c.SDR.SampleRateHz < 48000 || c.SDR.SampleRateHz%48000 != 0 {
+		return fmt.Errorf("sdr.sample_rate_hz (%d) must be a positive multiple of 48000 (e.g. 240000, 960000)", c.SDR.SampleRateHz)
+	}
+	if c.SDR.FrequencyHz <= 0 {
+		return fmt.Errorf("sdr.frequency_hz must be positive")
+	}
+	switch c.SDR.GainMode {
+	case "", "smart_auto", "manual", "hw_agc":
+	default:
+		return fmt.Errorf("invalid sdr.gain_mode %q (expected smart_auto, manual, or hw_agc)", c.SDR.GainMode)
+	}
+	if c.SDR.Backend == "file" && c.SDR.FilePath == "" {
+		return fmt.Errorf("sdr.file_path is required when sdr.backend = \"file\"")
+	}
+	if c.SDR.Backend == "rtl_tcp" && c.SDR.RTLTCPAddr == "" {
+		return fmt.Errorf("sdr.rtl_tcp_addr is required when sdr.backend = \"rtl_tcp\"")
+	}
+	if c.DSP.MaxDeviationHz <= 0 {
+		return fmt.Errorf("dsp.max_deviation_hz must be positive")
+	}
+	if c.DSP.ChannelBWHz < 4000 || c.DSP.ChannelBWHz > 40000 {
+		return fmt.Errorf("dsp.channel_bw_hz (%g) out of narrowband FM range [4000, 40000]", c.DSP.ChannelBWHz)
+	}
+	switch c.Squelch.Mode {
+	case "ctcss", "noise", "carrier":
+	default:
+		return fmt.Errorf("invalid squelch.mode %q (expected ctcss, noise, or carrier)", c.Squelch.Mode)
+	}
+	if c.Squelch.Mode == "ctcss" && c.Squelch.CTCSSHz <= 0 {
+		return fmt.Errorf("squelch.ctcss_hz must be > 0 when squelch.mode = \"ctcss\"")
+	}
+	if c.Squelch.QuietingCloseDB > c.Squelch.QuietingOpenDB {
+		return fmt.Errorf("squelch.quieting_close_db (%.1f) must be <= quieting_open_db (%.1f)", c.Squelch.QuietingCloseDB, c.Squelch.QuietingOpenDB)
+	}
+	if c.Squelch.CarrierCloseDBFS > c.Squelch.CarrierOpenDBFS {
+		return fmt.Errorf("squelch.carrier_close_dbfs (%.1f) must be <= carrier_open_dbfs (%.1f)", c.Squelch.CarrierCloseDBFS, c.Squelch.CarrierOpenDBFS)
+	}
+	if c.Squelch.QuietingMaxDB <= c.Squelch.QuietingOpenDB {
+		return fmt.Errorf("squelch.quieting_max_db (%.1f) must be > quieting_open_db (%.1f)", c.Squelch.QuietingMaxDB, c.Squelch.QuietingOpenDB)
+	}
+	switch c.Audio.Sink {
+	case "null", "wav", "raw":
+	default:
+		return fmt.Errorf("invalid audio.sink %q (expected null, wav, or raw)", c.Audio.Sink)
+	}
+	if (c.Audio.Sink == "wav" || c.Audio.Sink == "raw") && c.Audio.OutputPath == "" {
+		return fmt.Errorf("audio.output_path is required when audio.sink = %q", c.Audio.Sink)
+	}
+	return nil
+}
+
+func stripTOMLComment(s string) string {
+	inSingle := false
+	inDouble := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inDouble && ch == '\\' {
+			escaped = true
+			continue
+		}
+		if !inSingle && ch == '"' {
+			inDouble = !inDouble
+		} else if !inDouble && ch == '\'' {
+			inSingle = !inSingle
+		} else if !inSingle && !inDouble && ch == '#' {
+			return s[:i]
+		}
+	}
+	return s
+}
+
+func parseString(raw string) (string, error) {
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		return strconv.Unquote(raw)
+	}
+	if len(raw) >= 2 && raw[0] == '\'' && raw[len(raw)-1] == '\'' {
+		return raw[1 : len(raw)-1], nil
+	}
+	return "", fmt.Errorf("expected quoted string, got %q", raw)
+}
+
+func parseInt(raw string) (int, error) {
+	v, err := strconv.ParseInt(strings.ReplaceAll(raw, "_", ""), 0, 64)
+	return int(v), err
+}
+
+func parseInt64(raw string) (int64, error) {
+	return strconv.ParseInt(strings.ReplaceAll(raw, "_", ""), 0, 64)
+}
+
+func parseFloat(raw string) (float64, error) {
+	return strconv.ParseFloat(strings.ReplaceAll(raw, "_", ""), 64)
+}
+
+func parseBool(raw string) (bool, error) {
+	switch strings.ToLower(raw) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("expected boolean, got %q", raw)
+	}
+}

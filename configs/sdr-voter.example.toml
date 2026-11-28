@@ -1,0 +1,107 @@
+# sdr-voter configuration file
+# Default system path: /etc/sdr-voter/sdr-voter.toml
+
+[sdr]
+# Input backend: "synth", "file", "rtl_tcp", or "rtlsdr"
+backend = "synth"
+# Center receive frequency in Hz (e.g. 2m 146.520 MHz = 146520000, 70cm 446.000 MHz = 446000000)
+frequency_hz = 146520000
+# Hardware IF offset tuning in Hz (default 53000; avoids 0 Hz DC spike & ADC-clipping harmonic buzz)
+offset_hz = 53000
+# IQ sample rate in Hz (multiple of 48000; 288000 recommended default for stable USB/SBC operation)
+sample_rate_hz = 288000
+# RF gain mode: "manual" (recommended default), "smart_auto", or "hw_agc"
+gain_mode = "manual"
+# RF gain / baseline in dB (0.0 to 49.6; 36.4 dB is a proven 2m weak-signal hilltop default)
+gain_db = 36.4
+# Auto-gain maximum ceiling in dB (when gain_mode = "smart_auto")
+gain_max_db = 40.2
+# Frequency correction in PPM
+ppm = 0
+# Local RTL-SDR device index (for backend = "rtlsdr")
+device_index = 0
+# Path to rtl_sdr executable (for backend = "rtlsdr")
+rtl_sdr_bin = "rtl_sdr"
+# Remote rtl_tcp server address (for backend = "rtl_tcp")
+rtl_tcp_addr = "127.0.0.1:1234"
+# IQ file replay settings (for backend = "file")
+file_path = ""
+file_format = "cu8" # "cu8" (RTL-SDR unsigned 8-bit I/Q) or "cf32" (complex float32)
+file_loop = true
+# Synthetic signal generator settings (for backend = "synth")
+synth_profile = "keyed_tone" # "keyed_tone", "steady", "noise_only"
+synth_ctcss_hz = 100.0
+synth_voice_hz = 1000.0
+synth_snr_db = 22.0
+synth_key_on_sec = 3.0
+synth_key_off_sec = 2.0
+
+[dsp]
+# Narrowband FM channel filter bandwidth in Hz
+channel_bw_hz = 12500.0
+# Peak FM deviation in Hz (5000 for 25 kHz wide NBFM, 2500 for 12.5 kHz narrowband)
+max_deviation_hz = 5000.0
+# Apply 750 us FM de-emphasis (false = flat discriminator audio, recommended default for AllStarLink)
+deemphasis = false
+# Voice high-pass filter cutoff in Hz (strips CTCSS tone from voice audio)
+highpass_hz = 300.0
+# Output audio gain multiplier
+audio_gain = 1.0
+# Speech-gated voice AGC + soft peak limiter (experimental; default false = transparent pass-through)
+audio_agc = false
+# Target peak deviation ceiling in Hz when audio_agc = true (2500 Hz keeps safe headroom under 3 kHz repeater TX limiters)
+target_dev_hz = 2500.0
+# Maximum makeup boost in dB for weak/under-deviated stations (0 to 18)
+agc_max_boost_db = 6.0
+# Maximum cut in dB for loud/over-deviated stations (0 to 20)
+agc_max_cut_db = 10.0
+
+[squelch]
+# Squelch gating mode: "ctcss", "noise", or "carrier"
+mode = "ctcss"
+# Expected CTCSS tone in Hz (0.0 = detect/report any tone; required >0 when mode = "ctcss")
+ctcss_hz = 100.0
+# Allowed CTCSS match tolerance in Hz
+ctcss_tolerance_hz = 1.5
+# Minimum CTCSS tone-to-subaudible-noise ratio in dB
+ctcss_min_snr_db = 6.0
+# Carrier power thresholds in dBFS (hysteresis)
+carrier_open_dbfs = -65.0
+carrier_close_dbfs = -68.0
+# FM out-of-band noise quieting thresholds in dB (hysteresis)
+quieting_open_db = 6.0
+quieting_close_db = 3.5
+# Quieting dB corresponding to full-scale VOTER RSSI = 255
+quieting_max_db = 30.0
+# Anti-chatter attack and hang timers in milliseconds
+attack_ms = 40
+hang_ms = 250
+# Automatically track unsquelched discriminator noise floor
+noise_ref_auto = true
+
+[audio]
+# Local audio sink: "null", "wav", or "raw" (8 kHz signed 16-bit LE mono PCM)
+sink = "null"
+output_path = ""
+# When true, emit silence while squelch is closed
+gated = true
+
+[voter]
+# AllStarLink chan_voter UDP client (implemented in Milestone 3)
+enabled = false
+host = "127.0.0.1"
+port = 1667
+client_password = ""
+host_password = ""
+general_purpose = true
+# Timing source: "general_purpose", "ntp", or "gps_pps"
+timing_mode = "general_purpose"
+
+[telemetry]
+# Live CLI telemetry update interval in milliseconds
+print_interval_ms = 250
+# In-memory telemetry history ring buffer (frames) for diagnostics & future web UI
+ring_buffer_size = 600
+# Embedded real-time Web GUI (0.0.0.0:8080 allows local + LAN + Tailscale access; use 127.0.0.1:8080 for local only)
+web_enabled = true
+web_listen = "0.0.0.0:8080"
