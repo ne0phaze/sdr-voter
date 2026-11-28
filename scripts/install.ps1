@@ -93,6 +93,8 @@ function Read-SecretPlain([string]$Prompt) {
 function Invoke-InteractiveSetup([string]$CfgPath, [bool]$HadExisting) {
     Write-Host ""
     Write-Log "=== Interactive Initial Setup ($CfgPath) ==="
+    Write-Log "Tip: Press Enter to keep defaults, or skip and configure frequency/PL/Voter visually"
+    Write-Log "     in the Web Console (http://127.0.0.1:8080) using the built-in 21,000+ Repeater Directory."
     if ($HadExisting -and -not $Configure) {
         $ans = Read-Host "Existing config found. Reconfigure defaults interactively? [y/N]"
         if ($ans -notmatch '^(y|yes)$') { return }
@@ -291,8 +293,9 @@ try {
     }
 
     Test-Dependencies $InstallDir
-    Write-Log "Installation complete."
-    Write-Log "Launch Web GUI: `"$(Join-Path $InstallDir 'sdr-voter.exe')`" --config `"$activeCfg`""
+    Write-Log "Installation complete!"
+    Write-Log "Launch Web Console: `"$(Join-Path $InstallDir 'sdr-voter.exe')`" --config `"$activeCfg`""
+    Write-Log "Then open http://127.0.0.1:8080 to create your Admin login and search the built-in Repeater Directory."
     Write-Log "To uninstall cleanly: powershell -ExecutionPolicy Bypass -File `"$(Join-Path $InstallDir 'uninstall.ps1')`" -All"
 }
 finally {

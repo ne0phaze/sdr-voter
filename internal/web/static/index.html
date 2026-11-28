@@ -567,6 +567,7 @@
           <span>Auto-Blocked IPs (Scanner &amp; Brute-Force Guard)</span>
           <button id="btnRefreshAdmin" type="button" style="padding:4px 10px;min-height:28px;font-size:0.76rem;">&#8635; Refresh</button>
         </h2>
+        <div id="netInfoLine" class="hint" style="margin-top:0;margin-bottom:8px;font-family:var(--mono);"></div>
         <div class="table-wrap" style="max-height:260px;overflow-y:auto;">
           <table>
             <thead><tr><th>IP</th><th>Reason</th><th>Expires</th><th>Action</th></tr></thead>
@@ -578,10 +579,13 @@
 
     <section class="card">
       <h2>
-        <span>Audit Log (Visits, Logins, Blocks &amp; Setting Changes)</span>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <input id="auditFilter" type="text" placeholder="Filter user, IP, event, or setting..." style="width:220px;min-height:30px;padding:4px 8px;font-size:0.78rem;" />
-          <a class="btn primary" href="/api/admin/audit.jsonl" style="padding:4px 10px;min-height:30px;font-size:0.78rem;">Download JSONL</a>
+        <span>Audit Log <span id="auditSizeBadge" style="font-size:0.74rem;color:var(--muted);font-weight:500;"></span></span>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <input id="auditFilter" type="text" placeholder="Filter user, IP, event..." style="width:185px;min-height:30px;padding:4px 8px;font-size:0.78rem;" />
+          <input id="auditMaxKB" type="number" min="0" step="1" value="2048" title="Maximum audit.jsonl disk size in KB (0 = unlimited, auto-trims when exceeded)" style="width:104px;min-height:30px;padding:4px 7px;font-size:0.78rem;" />
+          <button id="btnSaveAuditLimit" type="button" style="padding:4px 9px;min-height:30px;font-size:0.76rem;">Set Max KB</button>
+          <a class="btn primary" href="/api/admin/audit.jsonl" style="padding:4px 9px;min-height:30px;font-size:0.76rem;">Download JSONL</a>
+          <button id="btnClearAudit" class="danger" type="button" style="padding:4px 9px;min-height:30px;font-size:0.76rem;">&#128465; Clear Logs</button>
         </div>
       </h2>
       <div class="table-wrap" style="max-height:380px;overflow-y:auto;">
@@ -1238,10 +1242,20 @@
   async function loadAdminData() {
     if (!auth.authenticated || auth.role !== 'admin') return;
     try {
-      const [uR, bR, aR] = await Promise.all([fetch('/api/admin/users'), fetch('/api/admin/bans'), fetch('/api/admin/audit')]);
+      const [uR, bR, aR, nR] = await Promise.all([fetch('/api/admin/users'), fetch('/api/admin/bans'), fetch('/api/admin/audit'), fetch('/api/admin/netinfo')]);
       if (uR.ok) renderUsers((await uR.json()).users || []);
       if (bR.ok) renderBans((await bR.json()).bans || []);
-      if (aR.ok) { auditCache = (await aR.json()).events || []; renderAudit(); }
+      if (aR.ok) {
+        const ad = await aR.json();
+        auditCache = ad.events || [];
+        updateAuditStats(ad.stats);
+        renderAudit();
+      }
+      if (nR.ok) {
+        const n = await nR.json();
+        const hdrs = [n.cf_connecting_ip && `CF:${n.cf_connecting_ip}`, n.x_real_ip && `XRI:${n.x_real_ip}`, n.x_forwarded_for && `XFF:${n.x_forwarded_for}`].filter(Boolean).join(' | ');
+        $('netInfoLine').textContent = `Client IP: ${n.detected_client_ip} (peer: ${n.remote_addr}, proxy=${n.trusted_proxy ? 'yes' : 'no'}${hdrs ? ', ' + hdrs : ''})`;
+      }
     } catch (e) { showError('Admin load error: ' + String(e)); }
   }
 
@@ -1284,6 +1298,14 @@
     }
   }
 
+  function updateAuditStats(st) {
+    if (!st) return;
+    const kb = ((st.size_bytes || 0) / 1024).toFixed(1);
+    const maxKB = (st.max_size_kb === 0) ? 0 : (st.max_size_kb || 2048);
+    $('auditSizeBadge').textContent = maxKB === 0 ? `(${kb} KB / unlimited)` : `(${kb} KB / ${maxKB} KB max)`;
+    $('auditMaxKB').value = maxKB;
+  }
+
   function renderAudit() {
     const q = ($('auditFilter').value || '').toLowerCase().trim();
     const tb = $('tblAudit'); tb.innerHTML = '';
@@ -1292,7 +1314,7 @@
     for (const ev of rows) {
       const tr = document.createElement('tr');
       const cls = (ev.type === 'ip_blocked' || ev.type === 'vuln_probe' || ev.type === 'login_fail') ? 'b-err'
-        : (ev.type === 'config_changed' || ev.type === 'gain_changed' || ev.type === 'defaults_reset' || ev.type === 'repeater_tx') ? 'b-warn'
+        : (ev.type === 'config_changed' || ev.type === 'gain_changed' || ev.type === 'defaults_reset' || ev.type === 'repeater_tx' || ev.type === 'audit_cleared') ? 'b-warn'
         : (ev.type === 'login_ok' || ev.type === 'user_created') ? 'b-ok' : 'b-info';
       const ts = (ev.timestamp || '').replace('T', ' ').slice(0, 19);
       const td1 = document.createElement('td'); td1.textContent = ts;
@@ -1387,6 +1409,30 @@
   });
   $('btnRefreshAdmin').addEventListener('click', loadAdminData);
   $('auditFilter').addEventListener('input', renderAudit);
+  $('btnSaveAuditLimit').addEventListener('click', async () => {
+    showError('');
+    const parsed = parseInt($('auditMaxKB').value, 10);
+    if (!Number.isFinite(parsed) || parsed < 0) { showError('Enter 0 (unlimited) or a positive number of KB'); return; }
+    const resp = await fetch('/api/admin/audit/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ max_size_kb: parsed }),
+    });
+    const d = await resp.json();
+    if (!resp.ok) { showError(d.error || 'Failed to update audit log max size'); return; }
+    auditCache = d.events || [];
+    updateAuditStats(d.stats);
+    renderAudit();
+  });
+  $('btnClearAudit').addEventListener('click', async () => {
+    if (!confirm('Are you sure you want to permanently delete ALL audit logs?\n\nThis cannot be undone. A single "Logs cleared" record will be kept with your username, IP, and timestamp.')) return;
+    showError('');
+    const resp = await fetch('/api/admin/audit/clear', { method: 'POST' });
+    const d = await resp.json();
+    if (!resp.ok) { showError(d.error || 'Failed to clear audit logs'); return; }
+    auditCache = d.events || [];
+    updateAuditStats(d.stats);
+    renderAudit();
+  });
 
   $('rptQuery').addEventListener('input', () => { clearTimeout(rptSearchTimer); rptSearchTimer = setTimeout(() => searchBundledRepeaters(false), 100); });
   $('rptState').addEventListener('change', () => searchBundledRepeaters(false));

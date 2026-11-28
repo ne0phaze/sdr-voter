@@ -1,5 +1,7 @@
 # `sdr-voter`
 
+> **⚠️ Early Development Notice (Alpha / Beta):** `sdr-voter` is currently in early active development and intended for **testing and experimentation only**. Features, configuration defaults, and behavior may change between builds, and **your mileage may vary (YMMV)** depending on your SDR hardware, RF environment, and AllStarLink host setup. Please test thoroughly on the bench before relying on it for production repeater links.
+
 Software-defined AllStarLink (`chan_voter`) receiver and voter platform written in pure Go (`CGO_ENABLED=0`, `-trimpath`) for portable single-binary deployment across Linux (`amd64`, `arm64`, `armhf`) and **Windows (`amd64`)**.
 
 ## Key Features
@@ -79,5 +81,5 @@ sdr-voter --backend rtl_tcp --rtl-tcp 192.0.2.50:1234 --freq 146340000 --ctcss 1
 make build
 make test
 make cross-all
-make package VERSION=v0.2.17
+make package VERSION=v0.2.21
 ```

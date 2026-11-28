@@ -19,6 +19,7 @@
 /.local-context/
 users.json
 audit.jsonl
+security_settings.json
 presets.json
 
 # Editor / OS junk

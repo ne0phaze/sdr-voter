@@ -2,6 +2,7 @@ package web
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -25,10 +26,11 @@ import (
 )
 
 const (
-	sessionCookieName = "sdr_voter_session"
-	sessionTTL        = 24 * time.Hour
-	pbkdf2Iterations  = 100000
-	maxAuditEntries   = 600
+	sessionCookieName     = "sdr_voter_session"
+	sessionTTL            = 24 * time.Hour
+	pbkdf2Iterations      = 100000
+	maxAuditEntries       = 600
+	defaultAuditMaxSizeKB = 2048 // 2 MB default disk cap so SBC/SD cards never fill up (0 = unlimited)
 )
 
 // UserAccount represents a persisted Web UI account (passwords stored as PBKDF2-HMAC-SHA256).
@@ -95,30 +97,45 @@ type ipActivity struct {
 // SecurityManager handles multi-user auth, session cookies, vuln-scanner/brute-force
 // auto-blocking, and persistent JSONL audit logging.
 type SecurityManager struct {
-	mu          sync.RWMutex
-	dataDir     string
-	usersPath   string
-	auditPath   string
-	setupToken  string // One-time token allowing remote first-admin creation if not on LAN/Tailscale
-	users       map[string]*UserAccount
-	sessions    map[string]*Session
-	bans        map[string]*IPBan
-	activity    map[string]*ipActivity
-	auditRing   []AuditEvent
-	requireAuth bool
+	mu             sync.RWMutex
+	auditFileMu    sync.Mutex
+	dataDir        string
+	usersPath      string
+	auditPath      string
+	settingsPath   string
+	setupToken     string // One-time token allowing remote first-admin creation if not on LAN/Tailscale
+	users          map[string]*UserAccount
+	sessions       map[string]*Session
+	bans           map[string]*IPBan
+	activity       map[string]*ipActivity
+	auditRing      []AuditEvent
+	auditMaxSizeKB int
+	requireAuth    bool
+}
+
+// AuditStats summarizes on-disk audit log size and configured cap.
+type AuditStats struct {
+	SizeBytes int64 `json:"size_bytes"`
+	MaxSizeKB int   `json:"max_size_kb"`
+	Entries   int   `json:"entries"`
+}
+
+type securitySettings struct {
+	AuditMaxSizeKB *int `json:"audit_max_size_kb,omitempty"`
 }
 
 // NewSecurityManager initializes persistent users, audit log, and active intrusion protection.
 func NewSecurityManager(dataDir string) (*SecurityManager, error) {
 	sm := &SecurityManager{
-		dataDir:     dataDir,
-		users:       make(map[string]*UserAccount),
-		sessions:    make(map[string]*Session),
-		bans:        make(map[string]*IPBan),
-		activity:    make(map[string]*ipActivity),
-		auditRing:   make([]AuditEvent, 0, maxAuditEntries),
-		requireAuth: true,
-		setupToken:  randomHex(12),
+		dataDir:        dataDir,
+		users:          make(map[string]*UserAccount),
+		sessions:       make(map[string]*Session),
+		bans:           make(map[string]*IPBan),
+		activity:       make(map[string]*ipActivity),
+		auditRing:      make([]AuditEvent, 0, maxAuditEntries),
+		auditMaxSizeKB: defaultAuditMaxSizeKB,
+		requireAuth:    true,
+		setupToken:     randomHex(12),
 	}
 	if dataDir != "" {
 		if err := os.MkdirAll(dataDir, 0o755); err != nil {
@@ -126,6 +143,8 @@ func NewSecurityManager(dataDir string) (*SecurityManager, error) {
 		}
 		sm.usersPath = filepath.Join(dataDir, "users.json")
 		sm.auditPath = filepath.Join(dataDir, "audit.jsonl")
+		sm.settingsPath = filepath.Join(dataDir, "security_settings.json")
+		_ = sm.loadSettings()
 		_ = sm.loadUsers()
 		_ = sm.loadAuditTail()
 	}
@@ -229,14 +248,180 @@ func (sm *SecurityManager) LogAudit(ev AuditEvent) {
 		sm.auditRing = append(sm.auditRing, ev)
 	}
 	auditPath := sm.auditPath
+	maxBytes := int64(sm.auditMaxSizeKB) * 1024
 	sm.mu.Unlock()
 
 	if auditPath != "" {
 		if line, err := json.Marshal(ev); err == nil {
+			sm.auditFileMu.Lock()
 			if f, err := os.OpenFile(auditPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 				_, _ = f.Write(append(line, '\n'))
 				_ = f.Close()
+				sm.trimAuditFileLocked(auditPath, maxBytes)
 			}
+			sm.auditFileMu.Unlock()
+		}
+	}
+}
+
+func (sm *SecurityManager) loadSettings() error {
+	if sm.settingsPath == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(sm.settingsPath)
+	if err != nil {
+		return err
+	}
+	var st securitySettings
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return err
+	}
+	if st.AuditMaxSizeKB != nil && *st.AuditMaxSizeKB >= 0 {
+		sm.auditMaxSizeKB = *st.AuditMaxSizeKB
+	}
+	return nil
+}
+
+func (sm *SecurityManager) saveSettingsLocked() error {
+	if sm.settingsPath == "" {
+		return nil
+	}
+	v := sm.auditMaxSizeKB
+	data, err := json.MarshalIndent(securitySettings{AuditMaxSizeKB: &v}, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := sm.settingsPath + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, sm.settingsPath); err != nil {
+		_ = os.Remove(tmp)
+		return os.WriteFile(sm.settingsPath, data, 0o600)
+	}
+	return nil
+}
+
+// AuditStats returns current audit.jsonl size on disk, configured max cap (KB, 0 = unlimited), and in-memory count.
+func (sm *SecurityManager) AuditStats() AuditStats {
+	sm.mu.RLock()
+	auditPath := sm.auditPath
+	maxKB := sm.auditMaxSizeKB
+	entries := len(sm.auditRing)
+	sm.mu.RUnlock()
+
+	var sz int64
+	if auditPath != "" {
+		sm.auditFileMu.Lock()
+		if fi, err := os.Stat(auditPath); err == nil {
+			sz = fi.Size()
+		}
+		sm.auditFileMu.Unlock()
+	}
+	return AuditStats{
+		SizeBytes: sz,
+		MaxSizeKB: maxKB,
+		Entries:   entries,
+	}
+}
+
+// SetAuditMaxSizeKB updates and persists the audit log size cap (any positive KB, or 0 for unlimited)
+// and immediately trims audit.jsonl if a cap is active.
+func (sm *SecurityManager) SetAuditMaxSizeKB(kb int) (int, error) {
+	if kb < 0 {
+		return 0, errors.New("audit max size must be 0 (unlimited) or a positive number of KB")
+	}
+	const maxSafeKB = (1<<62 - 1) / 1024
+	if int64(kb) > maxSafeKB {
+		return 0, errors.New("audit max size is too large")
+	}
+	sm.mu.Lock()
+	sm.auditMaxSizeKB = kb
+	auditPath := sm.auditPath
+	err := sm.saveSettingsLocked()
+	sm.mu.Unlock()
+	if err != nil {
+		return 0, fmt.Errorf("save security settings: %w", err)
+	}
+	if auditPath != "" && kb > 0 {
+		sm.auditFileMu.Lock()
+		sm.trimAuditFileLocked(auditPath, int64(kb)*1024)
+		sm.auditFileMu.Unlock()
+	}
+	return kb, nil
+}
+
+// ClearAuditLog deletes all previous audit records in memory and on disk, then writes a single
+// final "audit_cleared" entry recording who cleared the logs, from what IP, and when.
+func (sm *SecurityManager) ClearAuditLog(actor, ip string) error {
+	if strings.TrimSpace(actor) == "" {
+		actor = "admin"
+	}
+	ev := AuditEvent{
+		Timestamp: time.Now().UTC(),
+		Type:      "audit_cleared",
+		IP:        ip,
+		User:      actor,
+		Details:   fmt.Sprintf("Logs cleared by %s from %s", actor, ip),
+	}
+
+	sm.mu.Lock()
+	sm.auditRing = append(sm.auditRing[:0], ev)
+	auditPath := sm.auditPath
+	sm.mu.Unlock()
+
+	if auditPath != "" {
+		line, err := json.Marshal(ev)
+		if err != nil {
+			return err
+		}
+		line = append(line, '\n')
+		sm.auditFileMu.Lock()
+		defer sm.auditFileMu.Unlock()
+		tmp := auditPath + ".tmp"
+		if err := os.WriteFile(tmp, line, 0o600); err != nil {
+			return fmt.Errorf("write cleared audit log: %w", err)
+		}
+		if err := os.Rename(tmp, auditPath); err != nil {
+			_ = os.Remove(tmp)
+			if err := os.WriteFile(auditPath, line, 0o600); err != nil {
+				return fmt.Errorf("rewrite cleared audit log: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// trimAuditFileLocked keeps audit.jsonl within maxBytes by retaining the newest ~80% of complete lines.
+func (sm *SecurityManager) trimAuditFileLocked(path string, maxBytes int64) {
+	if path == "" || maxBytes <= 0 {
+		return
+	}
+	fi, err := os.Stat(path)
+	if err != nil || fi.Size() <= maxBytes {
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || int64(len(raw)) <= maxBytes {
+		return
+	}
+	keepTarget := (maxBytes * 4) / 5
+	if keepTarget < 512 {
+		keepTarget = maxBytes
+	}
+	start := int64(len(raw)) - keepTarget
+	if start < 0 {
+		start = 0
+	}
+	trimmed := raw[start:]
+	if idx := bytes.IndexByte(trimmed, '\n'); idx >= 0 && idx+1 < len(trimmed) {
+		trimmed = trimmed[idx+1:]
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, trimmed, 0o600); err == nil {
+		if err := os.Rename(tmp, path); err != nil {
+			_ = os.Remove(tmp)
+			_ = os.WriteFile(path, trimmed, 0o600)
 		}
 	}
 }
@@ -714,21 +899,95 @@ func detectVulnProbe(pathAndQuery, ua string) string {
 	return ""
 }
 
-// ClientIP extracts the remote IP address cleanly (stripping port; respects X-Forwarded-For only from loopback reverse proxies).
+// cloudflareCIDRs are Cloudflare's published edge proxy ranges (https://www.cloudflare.com/ips/)
+// trusted to supply CF-Connecting-IP / X-Forwarded-For without allowing arbitrary spoofing.
+var trustedProxyCIDRs = mustParseCIDRs([]string{
+	// Cloudflare IPv4
+	"173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
+	"141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
+	"197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+	"104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+	// Cloudflare IPv6
+	"2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32",
+	"2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
+})
+
+func mustParseCIDRs(list []string) []*net.IPNet {
+	out := make([]*net.IPNet, 0, len(list))
+	for _, s := range list {
+		if _, n, err := net.ParseCIDR(s); err == nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+var localHostIPSet = detectLocalHostIPs()
+
+func detectLocalHostIPs() map[string]struct{} {
+	set := make(map[string]struct{})
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return set
+	}
+	for _, a := range addrs {
+		var ip net.IP
+		switch v := a.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if ip != nil {
+			set[ip.String()] = struct{}{}
+		}
+	}
+	return set
+}
+
+func isTrustedProxyIP(ipStr string) bool {
+	if IsLocalOrPrivateIP(ipStr) {
+		return true
+	}
+	if _, isSelf := localHostIPSet[ipStr]; isSelf {
+		return true
+	}
+	ip := net.ParseIP(ipStr)
+	if ip == nil {
+		return false
+	}
+	if _, isSelf := localHostIPSet[ip.String()]; isSelf {
+		return true
+	}
+	for _, cidr := range trustedProxyCIDRs {
+		if cidr.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// ClientIP extracts the real remote client IP address cleanly.
+// When the immediate peer is a trusted proxy (localhost, LAN/Docker/Tailscale reverse proxy
+// like cloudflared/Caddy/Nginx, or Cloudflare's published edge ranges), it prefers
+// CF-Connecting-IP, then True-Client-IP, X-Real-IP, and X-Forwarded-For.
+// Untrusted direct public peers cannot spoof forwarded headers.
 func ClientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if isLoopbackIP(host) {
+	if isTrustedProxyIP(host) {
+		for _, hdr := range []string{"CF-Connecting-IP", "True-Client-IP", "X-Real-IP"} {
+			if val := strings.TrimSpace(r.Header.Get(hdr)); val != "" && net.ParseIP(val) != nil {
+				return val
+			}
+		}
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 			first := strings.TrimSpace(strings.Split(xff, ",")[0])
 			if net.ParseIP(first) != nil {
 				return first
 			}
-		}
-		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" && net.ParseIP(xri) != nil {
-			return xri
 		}
 	}
 	return host

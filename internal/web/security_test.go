@@ -180,4 +180,105 @@ func TestWebSecurityAuthAccountsVulnScannerAutoBlockAndAuditLog(t *testing.T) {
 	if !sawCfgDiff || !sawVuln || !sawRapidBlock {
 		t.Fatalf("missing expected audit events: cfgDiff=%v vuln=%v rapidBlock=%v (events=%d)", sawCfgDiff, sawVuln, sawRapidBlock, len(audData.Events))
 	}
+
+	// 8. Verify setting audit max size (KB) and clearing all audit logs via admin endpoints.
+	limResp, err := adminCli.Post(baseURL+"/api/admin/audit/config", "application/json", strings.NewReader(`{"max_size_kb":128}`))
+	if err != nil || limResp.StatusCode != 200 {
+		t.Fatalf("POST /api/admin/audit/config failed: err=%v status=%v", err, limResp.StatusCode)
+	}
+	limResp.Body.Close()
+
+	clrResp, err := adminCli.Post(baseURL+"/api/admin/audit/clear", "application/json", nil)
+	if err != nil || clrResp.StatusCode != 200 {
+		t.Fatalf("POST /api/admin/audit/clear failed: err=%v status=%v", err, clrResp.StatusCode)
+	}
+	var clrData struct {
+		Events []web.AuditEvent `json:"events"`
+		Stats  web.AuditStats   `json:"stats"`
+	}
+	_ = json.NewDecoder(clrResp.Body).Decode(&clrData)
+	clrResp.Body.Close()
+	if len(clrData.Events) != 1 || clrData.Events[0].Type != "audit_cleared" || !strings.Contains(clrData.Events[0].Details, "Logs cleared by admin") || clrData.Stats.MaxSizeKB != 128 {
+		t.Fatalf("unexpected audit state after clear+limit: events=%+v stats=%+v", clrData.Events, clrData.Stats)
+	}
+}
+
+func TestAuditLogAutoTrimAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	sm, err := web.NewSecurityManager(dir)
+	if err != nil {
+		t.Fatalf("NewSecurityManager: %v", err)
+	}
+	// Reject negative values.
+	if _, err := sm.SetAuditMaxSizeKB(-1); err == nil {
+		t.Fatalf("expected error for negative max size")
+	}
+	// Allow arbitrary large values (e.g., 500 MB) and custom small values (e.g., 16 KB).
+	if _, err := sm.SetAuditMaxSizeKB(512000); err != nil {
+		t.Fatalf("SetAuditMaxSizeKB(512000): %v", err)
+	}
+	if _, err := sm.SetAuditMaxSizeKB(16); err != nil {
+		t.Fatalf("SetAuditMaxSizeKB(16): %v", err)
+	}
+	// Write enough events (> 35 KB) to trigger automatic trimming below 16 KB.
+	pad := strings.Repeat("A", 300)
+	for i := 0; i < 120; i++ {
+		sm.LogAudit(web.AuditEvent{
+			Type:    "visit",
+			IP:      "192.0.2.10",
+			Details: pad,
+		})
+	}
+	st := sm.AuditStats()
+	if st.MaxSizeKB != 16 || st.SizeBytes > 16*1024 || st.SizeBytes == 0 {
+		t.Fatalf("expected audit log auto-trimmed <= 16 KB, got %+v", st)
+	}
+
+	// Verify 0 (unlimited) persists across restart along with surviving audit_cleared entry.
+	if _, err := sm.SetAuditMaxSizeKB(0); err != nil {
+		t.Fatalf("SetAuditMaxSizeKB(0): %v", err)
+	}
+	if err := sm.ClearAuditLog("sysop", "203.0.113.5"); err != nil {
+		t.Fatalf("ClearAuditLog: %v", err)
+	}
+	sm2, err := web.NewSecurityManager(dir)
+	if err != nil {
+		t.Fatalf("reload NewSecurityManager: %v", err)
+	}
+	st2 := sm2.AuditStats()
+	evs := sm2.AuditEvents(10)
+	if st2.MaxSizeKB != 0 {
+		t.Fatalf("expected persisted max_size_kb=0 (unlimited) after reload, got %d", st2.MaxSizeKB)
+	}
+	if len(evs) != 1 || evs[0].Type != "audit_cleared" || !strings.Contains(evs[0].Details, "Logs cleared by sysop from 203.0.113.5") {
+		t.Fatalf("expected single persisted audit_cleared event after reload, got %+v", evs)
+	}
+}
+
+func TestClientIPExtractsCloudflareAndProxyHeadersSafely(t *testing.T) {
+	// 1. Cloudflare Tunnel / LAN reverse proxy on private IP -> trusts CF-Connecting-IP
+	r1, _ := http.NewRequest(http.MethodGet, "/", nil)
+	r1.RemoteAddr = "192.168.1.50:54321"
+	r1.Header.Set("CF-Connecting-IP", "203.0.113.42")
+	r1.Header.Set("X-Forwarded-For", "198.51.100.1, 192.168.1.50")
+	if got := web.ClientIP(r1); got != "203.0.113.42" {
+		t.Fatalf("expected CF-Connecting-IP 203.0.113.42 from LAN cloudflared proxy, got %q", got)
+	}
+
+	// 2. Direct Cloudflare edge proxy IP -> trusts CF-Connecting-IP
+	r2, _ := http.NewRequest(http.MethodGet, "/", nil)
+	r2.RemoteAddr = "172.64.10.5:44321"
+	r2.Header.Set("CF-Connecting-IP", "198.51.100.88")
+	if got := web.ClientIP(r2); got != "198.51.100.88" {
+		t.Fatalf("expected CF-Connecting-IP 198.51.100.88 from Cloudflare edge, got %q", got)
+	}
+
+	// 3. Untrusted direct public attacker trying to spoof CF-Connecting-IP -> MUST ignore spoofed header!
+	r3, _ := http.NewRequest(http.MethodGet, "/", nil)
+	r3.RemoteAddr = "203.0.113.99:12345"
+	r3.Header.Set("CF-Connecting-IP", "127.0.0.1")
+	r3.Header.Set("X-Forwarded-For", "127.0.0.1")
+	if got := web.ClientIP(r3); got != "203.0.113.99" {
+		t.Fatalf("expected untrusted peer to ignore spoofed headers and return 203.0.113.99, got %q", got)
+	}
 }

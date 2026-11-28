@@ -112,9 +112,12 @@ func NewServer(eng *engine.Engine, listenAddr string) *Server {
 	mux.HandleFunc("/api/admin/users", s.requireAdmin(s.handleAdminUsers))
 	mux.HandleFunc("/api/admin/users/password", s.requireAdmin(s.handleAdminUserPassword))
 	mux.HandleFunc("/api/admin/audit", s.requireAdmin(s.handleAdminAudit))
+	mux.HandleFunc("/api/admin/audit/clear", s.requireAdmin(s.handleAdminAuditClear))
+	mux.HandleFunc("/api/admin/audit/config", s.requireAdmin(s.handleAdminAuditConfig))
 	mux.HandleFunc("/api/admin/audit.jsonl", s.requireAdmin(s.handleAdminAuditDownload))
 	mux.HandleFunc("/api/admin/bans", s.requireAdmin(s.handleAdminBans))
 	mux.HandleFunc("/api/admin/bans/unblock", s.requireAdmin(s.handleAdminUnblock))
+	mux.HandleFunc("/api/admin/netinfo", s.requireAdmin(s.handleAdminNetInfo))
 
 	s.httpSrv = &http.Server{
 		Handler:           s.securityMiddleware(mux),
@@ -555,10 +558,65 @@ func (s *Server) handleAdminUserPassword(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleAdminAudit(w http.ResponseWriter, r *http.Request) {
 	if s.sec == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"events": []AuditEvent{}})
+		writeJSON(w, http.StatusOK, map[string]any{"events": []AuditEvent{}, "stats": AuditStats{}})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": s.sec.AuditEvents(250)})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"events": s.sec.AuditEvents(250),
+		"stats":  s.sec.AuditStats(),
+	})
+}
+
+func (s *Server) handleAdminAuditClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.sec == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"events": []AuditEvent{}, "stats": AuditStats{}})
+		return
+	}
+	actor, _, ip := s.currentActor(r)
+	if err := s.sec.ClearAuditLog(actor, ip); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"events": s.sec.AuditEvents(250),
+		"stats":  s.sec.AuditStats(),
+	})
+}
+
+func (s *Server) handleAdminAuditConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.sec == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "security not enabled"})
+		return
+	}
+	var req struct {
+		MaxSizeKB int `json:"max_size_kb"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	kb, err := s.sec.SetAuditMaxSizeKB(req.MaxSizeKB)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if kb == 0 {
+		s.audit(r, "config_changed", "audit_max_size_kb = unlimited")
+	} else {
+		s.audit(r, "config_changed", fmt.Sprintf("audit_max_size_kb = %d KB", kb))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"events": s.sec.AuditEvents(250),
+		"stats":  s.sec.AuditStats(),
+	})
 }
 
 func (s *Server) handleAdminAuditDownload(w http.ResponseWriter, r *http.Request) {
@@ -607,6 +665,21 @@ func (s *Server) handleAdminUnblock(w http.ResponseWriter, r *http.Request) {
 	actor, _, actorIP := s.currentActor(r)
 	s.sec.UnblockIP(strings.TrimSpace(req.IP), actor, actorIP)
 	writeJSON(w, http.StatusOK, map[string]any{"bans": s.sec.ListBans()})
+}
+
+func (s *Server) handleAdminNetInfo(w http.ResponseWriter, r *http.Request) {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"detected_client_ip": ClientIP(r),
+		"remote_addr":        host,
+		"trusted_proxy":      isTrustedProxyIP(host),
+		"cf_connecting_ip":   r.Header.Get("CF-Connecting-IP"),
+		"x_real_ip":          r.Header.Get("X-Real-IP"),
+		"x_forwarded_for":    r.Header.Get("X-Forwarded-For"),
+	})
 }
 
 func (s *Server) handlePresets(w http.ResponseWriter, r *http.Request) {

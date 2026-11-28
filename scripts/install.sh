@@ -442,6 +442,8 @@ configure_interactive() {
 
     echo ""
     log "=== Interactive Initial Setup (${cfg_file}) ==="
+    log "Tip: Press Enter to keep defaults, or skip this step and use the Web Console"
+    log "     (including the 21,000+ Repeater Directory search) at http://127.0.0.1:8080 after install."
     if [[ "$had_existing" -eq 1 && "$INTERACTIVE" != "yes" ]]; then
         if ! prompt_yes_no "Existing config found. Reconfigure defaults interactively?" "n"; then
             log "Keeping existing configuration in ${cfg_file}."
@@ -594,7 +596,35 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     exit 0
 fi
 
+verify_binary_arch() {
+    local bin="$1"
+    [[ -f "$bin" ]] || die "Binary not found: $bin"
+    # Inspect ELF e_machine (bytes 18-19 little-endian) to prevent 203/EXEC wrong-arch installs.
+    local em=""
+    if command -v od >/dev/null 2>&1; then
+        em="$(od -An -t u2 -j 18 -N 2 "$bin" 2>/dev/null | tr -d '[:space:]')"
+    fi
+    local bin_arch=""
+    case "$em" in
+        62)  bin_arch="amd64" ;;
+        183) bin_arch="arm64" ;;
+        40)  bin_arch="armhf" ;;
+    esac
+    if [[ -n "$bin_arch" && "$bin_arch" != "$ARCH" ]]; then
+        die "Architecture mismatch! This host is ${ARCH} ($(uname -m)), but ${bin} was built for ${bin_arch}. Please download and extract the 'linux-${ARCH}.tar.gz' archive instead."
+    fi
+}
+
 install -d -m 0755 "$BIN_DIR" "$CONF_DIR" "$STATE_PATH"
+verify_binary_arch "${SRC_DIR}/sdr-voter"
+
+if [[ -z "$DESTDIR" ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    if systemctl is-active --quiet sdr-voter.service 2>/dev/null; then
+        log "Stopping running sdr-voter.service for clean binary upgrade..."
+        systemctl stop sdr-voter.service || true
+    fi
+fi
+
 install -m 0755 "${SRC_DIR}/sdr-voter" "${BIN_DIR}/sdr-voter"
 log "Installed binary: ${BIN_DIR}/sdr-voter"
 
@@ -653,13 +683,26 @@ EOF
 echo ""
 check_dependencies "post-install" || true
 echo ""
-log "Installation complete."
-if [[ "$CONFIGURED_WEB_LISTEN" == 0.0.0.0:* ]]; then
-    web_port="${CONFIGURED_WEB_LISTEN#0.0.0.0:}"
-    log "Web GUI URL: http://127.0.0.1:${web_port}  (also reachable over LAN on port ${web_port})"
+
+# Read actual web_listen from config so upgrades display the real configured port (e.g. 8888).
+FINAL_WEB_LISTEN="$(read_toml_key "${CONF_DIR}/sdr-voter.toml" "telemetry" "web_listen")"
+[[ -z "$FINAL_WEB_LISTEN" ]] && FINAL_WEB_LISTEN="$CONFIGURED_WEB_LISTEN"
+
+log "Installation complete!"
+if [[ "$FINAL_WEB_LISTEN" == 0.0.0.0:* || "$FINAL_WEB_LISTEN" == :* ]]; then
+    web_port="${FINAL_WEB_LISTEN##*:}"
+    log "Web Console (local):  http://127.0.0.1:${web_port}"
+    if command -v hostname >/dev/null 2>&1; then
+        host_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+        if [[ -n "$host_ip" ]]; then
+            log "Web Console (LAN):    http://${host_ip}:${web_port}"
+        fi
+    fi
 else
-    log "Web GUI URL: http://${CONFIGURED_WEB_LISTEN}"
+    log "Web Console:          http://${FINAL_WEB_LISTEN}"
 fi
-log "Config file: ${CONF_DIR}/sdr-voter.toml"
+log "Next step: Open the Web Console above, click 'Setup Initial Admin', and use the"
+log "           built-in 21,000+ Repeater Directory to search & configure your frequency, PL, and Voter."
+log "Config file:  ${CONF_DIR}/sdr-voter.toml"
 log "Service logs: sudo journalctl -u sdr-voter.service -f"
-log "To uninstall later: sudo ${PREFIX}/bin/sdr-voter-uninstall [--all]"
+log "To uninstall: sudo ${PREFIX}/bin/sdr-voter-uninstall [--all]"
