@@ -49,6 +49,7 @@ package: cross-all
 		cp scripts/install.sh "$$stage/install.sh"; \
 		cp scripts/uninstall.sh "$$stage/uninstall.sh"; \
 		cp README.md "$$stage/README.md"; \
+		cp LICENSE "$$stage/LICENSE"; \
 		tar -C dist/release -czf "dist/release/$(BINARY)-$(VERSION)-linux-$$arch.tar.gz" "$(BINARY)-$(VERSION)-linux-$$arch"; \
 		rm -rf "$$stage"; \
 	done
@@ -59,6 +60,7 @@ package: cross-all
 		cp scripts/install.ps1 "$$stage/install.ps1"; \
 		cp scripts/uninstall.ps1 "$$stage/uninstall.ps1"; \
 		cp README.md "$$stage/README.md"; \
+		cp LICENSE "$$stage/LICENSE"; \
 		if [ -f "$(WIN_RTLSDR_ZIP)" ]; then \
 			python3 -c 'import zipfile, os, sys; z=zipfile.ZipFile(sys.argv[1]); dst=sys.argv[2]; files=["x64/rtl_tcp.exe","x64/rtl_sdr.exe","x64/rtl_test.exe","x64/rtlsdr.dll","x64/pthreadVC2.dll","x64/msvcr100.dll"]; [open(os.path.join(dst, os.path.basename(f)),"wb").write(z.read(f)) for f in files]' "$(WIN_RTLSDR_ZIP)" "$$stage"; \
 			cp packaging/THIRD_PARTY_NOTICES.windows.txt "$$stage/THIRD_PARTY_NOTICES.txt"; \

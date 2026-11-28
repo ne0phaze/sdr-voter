@@ -83,3 +83,29 @@ make test
 make cross-all
 make package VERSION=v0.2.21
 ```
+
+## Credits & Acknowledgments
+
+`sdr-voter` is a clean-room Go implementation built on the shoulders of the open-source amateur radio and SDR community. Sincere thanks and credit to the developers, projects, and data providers whose protocols, drivers, and ecosystems made this project possible:
+
+- **AllStarLink & `app_rpt` Developers (originally created by Jim Dixon, WB6NIL — SK):**
+  `sdr-voter`'s UDP voter client implements the open AllStarLink `chan_voter` / RTCM wire protocol (CHAP CRC-32 authentication, General-Purpose mode, RSSI/G.711 µ-law frames, and timing).
+  - Project: [AllStarLink / app_rpt](https://github.com/AllStarLink/app_rpt) • [allstarlink.org](https://www.allstarlink.org/)
+- **Osmocom `rtl-sdr` Project (Steve Markgraf, Dimitri Stolnikov, Hoernchen & contributors):**
+  For pioneering open-source RTL2832U SDR drivers and the `rtl_tcp` network IQ streaming protocol used by `sdr-voter`'s local and remote SDR backends.
+  - Project: [osmocom/rtl-sdr](https://github.com/osmocom/rtl-sdr) • [osmocom.org/projects/rtl-sdr](https://osmocom.org/projects/rtl-sdr)
+- **RTL-SDR Blog (`rtlsdrblog/rtl-sdr-blog`):**
+  For maintaining the RTL-SDR V3/V4 driver fork (Release V1.4.0, GPL-2.0) whose prebuilt Windows companion utilities (`rtl_tcp.exe`, `rtl_sdr.exe`, `rtl_test.exe`, `rtlsdr.dll`) are bundled in the Windows release archive (see [THIRD_PARTY_NOTICES.windows.txt](packaging/THIRD_PARTY_NOTICES.windows.txt)).
+  - Project: [rtlsdrblog/rtl-sdr-blog](https://github.com/rtlsdrblog/rtl-sdr-blog)
+- **Amateur Radio Repeater & Node Directories:**
+  The bundled offline repeater search index aggregates publicly published directory data from [AllStarLink](https://stats.allstarlink.org/) (`stats.allstarlink.org` / `allmondb.allstarlink.org`), [HearHam](https://hearham.com/), and regional amateur radio frequency coordinators (including WWARA).
+- **Zadig (Pete Batard):**
+  Recommended Windows WinUSB driver installation utility for RTL-SDR USB dongles ([zadig.akeo.ie](https://zadig.akeo.ie/)).
+- **The Go Project:**
+  For the Go standard library enabling zero-dependency `CGO_ENABLED=0` single-binary cross-compilation ([go.dev](https://go.dev/)).
+
+## License
+
+`sdr-voter` is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE) for full terms.
+
+Third-party companion binaries bundled in the Windows release archive remain under their respective licenses — see [packaging/THIRD_PARTY_NOTICES.windows.txt](packaging/THIRD_PARTY_NOTICES.windows.txt).
