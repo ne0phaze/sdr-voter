@@ -19,17 +19,21 @@ type SquelchInput struct {
 
 // SquelchState holds per-frame carrier, FM quieting ("squaly"), CTCSS, and RSSI state.
 type SquelchState struct {
-	CarrierPresent bool
-	CarrierDBFS    float64
-	NoiseFloorDB   float64
-	NoisePowerDB   float64
-	QuietingDB     float64
-	RawQuietingDB  float64
-	RawClean       bool
-	SquelchOpen    bool
-	FastUnkey      bool
-	RSSIHeld       bool
-	RSSI           uint8
+	CarrierPresent      bool
+	CarrierDBFS         float64
+	NoiseFloorDB        float64
+	NoisePowerDB        float64
+	QuietingDB          float64
+	RawQuietingDB       float64
+	RawClean            bool
+	SquelchOpen         bool
+	FastUnkey           bool
+	RSSIHeld            bool
+	RSSI                uint8
+	DigitalModeDetected bool
+	DigitalModeType     string
+	DigitalConfidence   float64
+	DigitalGated        bool
 }
 
 // Squelch implements combined RF carrier, FM out-of-band noise quieting ("squaly"),

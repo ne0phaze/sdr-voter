@@ -118,6 +118,14 @@ type SecurityManager struct {
 	auditMaxSizeKB int
 	requireAuth    bool
 	geo            *GeoIPLookup
+	onAuditAlert   func(AuditEvent)
+}
+
+// SetAuditAlertCallback registers a listener invoked asynchronously when security block events are logged.
+func (sm *SecurityManager) SetAuditAlertCallback(fn func(AuditEvent)) {
+	sm.mu.Lock()
+	sm.onAuditAlert = fn
+	sm.mu.Unlock()
 }
 
 // AuditStats summarizes on-disk audit log size and configured cap.
@@ -302,6 +310,7 @@ func (sm *SecurityManager) LogAudit(ev AuditEvent) {
 	}
 	auditPath := sm.auditPath
 	maxBytes := int64(sm.auditMaxSizeKB) * 1024
+	alertCB := sm.onAuditAlert
 	sm.mu.Unlock()
 
 	if auditPath != "" {
@@ -314,6 +323,9 @@ func (sm *SecurityManager) LogAudit(ev AuditEvent) {
 			}
 			sm.auditFileMu.Unlock()
 		}
+	}
+	if alertCB != nil && (ev.Type == "ip_blocked" || ev.Type == "vuln_probe") {
+		alertCB(ev)
 	}
 }
 
@@ -1162,6 +1174,9 @@ func DiffConfigs(oldCfg, newCfg config.Config) string {
 	add("squelch.fast_unkey_min_db", fmt.Sprintf("%.1f", oldCfg.Squelch.FastUnkeyMinDB), fmt.Sprintf("%.1f", newCfg.Squelch.FastUnkeyMinDB))
 	add("squelch.rssi_bew_mode", oldCfg.Squelch.RSSIBewMode, newCfg.Squelch.RSSIBewMode)
 	add("squelch.rssi_curve", oldCfg.Squelch.RSSICurve, newCfg.Squelch.RSSICurve)
+	add("squelch.digital_gate", oldCfg.Squelch.DigitalGate, newCfg.Squelch.DigitalGate)
+	add("squelch.digital_gate_sensitivity", oldCfg.Squelch.DigitalGateSensitivity, newCfg.Squelch.DigitalGateSensitivity)
+	add("squelch.digital_gate_action", oldCfg.Squelch.DigitalGateAction, newCfg.Squelch.DigitalGateAction)
 	add("voter.enabled", oldCfg.Voter.Enabled, newCfg.Voter.Enabled)
 	add("voter.host", oldCfg.Voter.Host, newCfg.Voter.Host)
 	add("voter.port", oldCfg.Voter.Port, newCfg.Voter.Port)
@@ -1179,6 +1194,47 @@ func DiffConfigs(oldCfg, newCfg config.Config) string {
 	}
 	if oldCfg.Voter.HostPassword != newCfg.Voter.HostPassword {
 		diffs = append(diffs, "voter.host_password: [updated]")
+	}
+	add("gps.enabled", oldCfg.GPS.Enabled, newCfg.GPS.Enabled)
+	add("gps.serial_device", oldCfg.GPS.SerialDevice, newCfg.GPS.SerialDevice)
+	add("gps.baud_rate", oldCfg.GPS.BaudRate, newCfg.GPS.BaudRate)
+	add("gps.protocol", oldCfg.GPS.Protocol, newCfg.GPS.Protocol)
+	add("gps.pps_device", oldCfg.GPS.PPSDevice, newCfg.GPS.PPSDevice)
+	add("gps.pps_fallback_serial", oldCfg.GPS.PPSFallbackSerial, newCfg.GPS.PPSFallbackSerial)
+	add("gps.min_satellites", oldCfg.GPS.MinSatellites, newCfg.GPS.MinSatellites)
+	add("gps.max_hdop", fmt.Sprintf("%.1f", oldCfg.GPS.MaxHDOP), fmt.Sprintf("%.1f", newCfg.GPS.MaxHDOP))
+	add("gps.lock_acquire_sec", oldCfg.GPS.LockAcquireSec, newCfg.GPS.LockAcquireSec)
+	add("gps.holdover_sec", oldCfg.GPS.HoldoverSec, newCfg.GPS.HoldoverSec)
+	add("gps.timing_offset_ms", fmt.Sprintf("%.1f", oldCfg.GPS.TimingOffsetMs), fmt.Sprintf("%.1f", newCfg.GPS.TimingOffsetMs))
+	add("gps.anomaly_24h_threshold", oldCfg.GPS.Anomaly24hThreshold, newCfg.GPS.Anomaly24hThreshold)
+	add("email.enabled", oldCfg.Email.Enabled, newCfg.Email.Enabled)
+	add("email.smtp_host", oldCfg.Email.SMTPHost, newCfg.Email.SMTPHost)
+	add("email.smtp_port", oldCfg.Email.SMTPPort, newCfg.Email.SMTPPort)
+	add("email.tls_mode", oldCfg.Email.TLSMode, newCfg.Email.TLSMode)
+	add("email.username", oldCfg.Email.Username, newCfg.Email.Username)
+	add("email.from", oldCfg.Email.From, newCfg.Email.From)
+	add("email.to", oldCfg.Email.To, newCfg.Email.To)
+	add("email.alert_account_changes", oldCfg.Email.AlertAccountChanges, newCfg.Email.AlertAccountChanges)
+	add("email.alert_security_blocks", oldCfg.Email.AlertSecurityBlocks, newCfg.Email.AlertSecurityBlocks)
+	add("email.alert_gps_anomalies", oldCfg.Email.AlertGPSAnomalies, newCfg.Email.AlertGPSAnomalies)
+	add("email.alert_health_faults", oldCfg.Email.AlertHealthFaults, newCfg.Email.AlertHealthFaults)
+	add("email.alert_digital_interference", oldCfg.Email.AlertDigitalInterference, newCfg.Email.AlertDigitalInterference)
+	add("email.digest_enabled", oldCfg.Email.DigestEnabled, newCfg.Email.DigestEnabled)
+	add("email.digest_interval_hours", oldCfg.Email.DigestIntervalHours, newCfg.Email.DigestIntervalHours)
+	add("email.cooldown_minutes", oldCfg.Email.CooldownMinutes, newCfg.Email.CooldownMinutes)
+	if oldCfg.Email.Password != newCfg.Email.Password {
+		diffs = append(diffs, "email.password: [updated]")
+	}
+	add("webhook.enabled", oldCfg.Webhook.Enabled, newCfg.Webhook.Enabled)
+	add("webhook.platform", oldCfg.Webhook.Platform, newCfg.Webhook.Platform)
+	if oldCfg.Webhook.URL != newCfg.Webhook.URL {
+		diffs = append(diffs, "webhook.url: [updated]")
+	}
+	if oldCfg.Webhook.AuthToken != newCfg.Webhook.AuthToken {
+		diffs = append(diffs, "webhook.auth_token: [updated]")
+	}
+	if oldCfg.Webhook.UserKey != newCfg.Webhook.UserKey {
+		diffs = append(diffs, "webhook.user_key: [updated]")
 	}
 	if len(diffs) == 0 {
 		return "no config field changes"

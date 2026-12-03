@@ -19,6 +19,9 @@ type Config struct {
 	Squelch   SquelchConfig   `json:"squelch"`
 	Audio     AudioConfig     `json:"audio"`
 	Voter     VoterConfig     `json:"voter"`
+	GPS       GPSConfig       `json:"gps"`
+	Email     EmailConfig     `json:"email"`
+	Webhook   WebhookConfig   `json:"webhook"`
 	Telemetry TelemetryConfig `json:"telemetry"`
 }
 
@@ -59,22 +62,25 @@ type DSPConfig struct {
 }
 
 type SquelchConfig struct {
-	Mode             string  `json:"mode"`
-	CTCSSHz          float64 `json:"ctcss_hz"`
-	CTCSSToleranceHz float64 `json:"ctcss_tolerance_hz"`
-	CTCSSMinSNRDB    float64 `json:"ctcss_min_snr_db"`
-	CarrierOpenDBFS  float64 `json:"carrier_open_dbfs"`
-	CarrierCloseDBFS float64 `json:"carrier_close_dbfs"`
-	QuietingOpenDB   float64 `json:"quieting_open_db"`
-	QuietingCloseDB  float64 `json:"quieting_close_db"`
-	QuietingMaxDB    float64 `json:"quieting_max_db"`
-	AttackMs         int     `json:"attack_ms"`
-	HangMs           int     `json:"hang_ms"`
-	NoiseRefAuto     bool    `json:"noise_ref_auto"`
-	FastUnkey        bool    `json:"fast_unkey"`
-	FastUnkeyMinDB   float64 `json:"fast_unkey_min_db"`
-	RSSIBewMode      string  `json:"rssi_bew_mode"`
-	RSSICurve        string  `json:"rssi_curve"`
+	Mode                   string  `json:"mode"`
+	CTCSSHz                float64 `json:"ctcss_hz"`
+	CTCSSToleranceHz       float64 `json:"ctcss_tolerance_hz"`
+	CTCSSMinSNRDB          float64 `json:"ctcss_min_snr_db"`
+	CarrierOpenDBFS        float64 `json:"carrier_open_dbfs"`
+	CarrierCloseDBFS       float64 `json:"carrier_close_dbfs"`
+	QuietingOpenDB         float64 `json:"quieting_open_db"`
+	QuietingCloseDB        float64 `json:"quieting_close_db"`
+	QuietingMaxDB          float64 `json:"quieting_max_db"`
+	AttackMs               int     `json:"attack_ms"`
+	HangMs                 int     `json:"hang_ms"`
+	NoiseRefAuto           bool    `json:"noise_ref_auto"`
+	FastUnkey              bool    `json:"fast_unkey"`
+	FastUnkeyMinDB         float64 `json:"fast_unkey_min_db"`
+	RSSIBewMode            string  `json:"rssi_bew_mode"`
+	RSSICurve              string  `json:"rssi_curve"`
+	DigitalGate            bool    `json:"digital_gate"`             // Experimental: zero-latency DMR/4FSK/digital-mode interference gate
+	DigitalGateSensitivity string  `json:"digital_gate_sensitivity"` // "low", "normal", "high"
+	DigitalGateAction      string  `json:"digital_gate_action"`      // "block" or "log_only"
 }
 
 type AudioConfig struct {
@@ -106,6 +112,53 @@ type TelemetryConfig struct {
 	RingBufferSize  int    `json:"ring_buffer_size"`
 	WebEnabled      bool   `json:"web_enabled"`
 	WebListen       string `json:"web_listen"`
+}
+
+// GPSConfig configures a hardware GPS receiver (USB/UART serial) and optional 1PPS input
+// (/dev/pps0 via Linux pps-gpio or serial DCD) using hardware-voter (RTCM) lock logic.
+type GPSConfig struct {
+	Enabled             bool    `json:"enabled"`
+	SerialDevice        string  `json:"serial_device"`         // e.g. /dev/ttyACM0, /dev/ttyUSB0, /dev/serial0, COM3
+	BaudRate            int     `json:"baud_rate"`             // 4800, 9600, 19200, 38400, 57600, 115200
+	Protocol            string  `json:"protocol"`              // "auto", "nmea", "ubx", "tsip"
+	PPSDevice           string  `json:"pps_device"`            // e.g. /dev/pps0 (Linux pps-gpio / serial DCD); empty = serial-only
+	PPSFallbackSerial   bool    `json:"pps_fallback_serial"`   // Safety fallback to serial UTC timing if 1PPS temporarily drops (logged as anomaly)
+	MinSatellites       int     `json:"min_satellites"`        // Minimum satellites in fix for lock (default 4)
+	MaxHDOP             float64 `json:"max_hdop"`              // Maximum HDOP for lock (default 5.0; 0 disables HDOP check)
+	LockAcquireSec      int     `json:"lock_acquire_sec"`      // Consecutive valid seconds required before LOCKED (default 10)
+	HoldoverSec         int     `json:"holdover_sec"`          // Monotonic holdover seconds before UNLOCKED on signal drop (default 30)
+	TimingOffsetMs      float64 `json:"timing_offset_ms"`      // SDR/DSP timestamp alignment offset in ms relative to 1PPS
+	Anomaly24hThreshold int     `json:"anomaly_24h_threshold"` // Rolling 24h anomaly count threshold that triggers audit/email escalation (default 3)
+}
+
+// EmailConfig configures SMTP delivery for security, GPS anomaly, and system health reports.
+type EmailConfig struct {
+	Enabled                  bool   `json:"enabled"`
+	SMTPHost                 string `json:"smtp_host"`
+	SMTPPort                 int    `json:"smtp_port"` // 587 (STARTTLS), 465 (SMTPS), 25 (local relay)
+	TLSMode                  string `json:"tls_mode"`  // "starttls", "smtps", "none"
+	Username                 string `json:"username"`
+	Password                 string `json:"password"`
+	From                     string `json:"from"`
+	To                       string `json:"to"`                         // Comma-separated recipient email addresses
+	SubjectPrefix            string `json:"subject_prefix"`             // Default "[sdr-voter]"
+	AlertAccountChanges      bool   `json:"alert_account_changes"`      // Immediate alert on user create/delete/password change
+	AlertSecurityBlocks      bool   `json:"alert_security_blocks"`      // Immediate alert on automated login bursts, brute-force, scanner blocks
+	AlertGPSAnomalies        bool   `json:"alert_gps_anomalies"`        // Alert on GPS lock loss, PPS fallback, recovery, and 24h repeated anomalies
+	AlertHealthFaults        bool   `json:"alert_health_faults"`        // Alert on voter disconnect/failover, SDR read errors, sustained ADC clipping
+	AlertDigitalInterference bool   `json:"alert_digital_interference"` // Alert on detected/gated DMR or digital-mode RF interference
+	DigestEnabled            bool   `json:"digest_enabled"`             // Periodic health & security summary report
+	DigestIntervalHours      int    `json:"digest_interval_hours"`      // Hours between scheduled health digests (default 24)
+	CooldownMinutes          int    `json:"cooldown_minutes"`           // Minimum minutes between identical non-account anomaly alerts (default 15)
+}
+
+// WebhookConfig configures push/chat webhook notifications (Discord, Slack, ntfy, Pushover, Generic JSON).
+type WebhookConfig struct {
+	Enabled   bool   `json:"enabled"`
+	Platform  string `json:"platform"`   // "auto", "discord", "slack", "ntfy", "pushover", "generic"
+	URL       string `json:"url"`        // Webhook endpoint URL (redacted on non-secret export)
+	AuthToken string `json:"auth_token"` // Optional Bearer token (ntfy/generic) or App API token (Pushover)
+	UserKey   string `json:"user_key"`   // Optional User Key (Pushover)
 }
 
 // Default returns a sane Phase 1 prototype default configuration.
@@ -145,22 +198,25 @@ func Default() Config {
 			AGCMaxCutDB:    10.0,
 		},
 		Squelch: SquelchConfig{
-			Mode:             "noise",
-			CTCSSHz:          0.0,
-			CTCSSToleranceHz: 1.5,
-			CTCSSMinSNRDB:    6.0,
-			CarrierOpenDBFS:  -65.0,
-			CarrierCloseDBFS: -68.0,
-			QuietingOpenDB:   6.0,
-			QuietingCloseDB:  3.5,
-			QuietingMaxDB:    30.0,
-			AttackMs:         40,
-			HangMs:           250,
-			NoiseRefAuto:     true,
-			FastUnkey:        true,
-			FastUnkeyMinDB:   16.0,
-			RSSIBewMode:      "normal",
-			RSSICurve:        "linear_db",
+			Mode:                   "noise",
+			CTCSSHz:                0.0,
+			CTCSSToleranceHz:       1.5,
+			CTCSSMinSNRDB:          6.0,
+			CarrierOpenDBFS:        -65.0,
+			CarrierCloseDBFS:       -68.0,
+			QuietingOpenDB:         6.0,
+			QuietingCloseDB:        3.5,
+			QuietingMaxDB:          30.0,
+			AttackMs:               40,
+			HangMs:                 250,
+			NoiseRefAuto:           true,
+			FastUnkey:              true,
+			FastUnkeyMinDB:         16.0,
+			RSSIBewMode:            "normal",
+			RSSICurve:              "linear_db",
+			DigitalGate:            false,
+			DigitalGateSensitivity: "normal",
+			DigitalGateAction:      "block",
 		},
 		Audio: AudioConfig{
 			Sink:  "null",
@@ -176,6 +232,39 @@ func Default() Config {
 			TimingMode:      "general_purpose",
 			FollowHostFlags: true,
 			DSCP:            48,
+		},
+		GPS: GPSConfig{
+			Enabled:             false,
+			SerialDevice:        "",
+			BaudRate:            9600,
+			Protocol:            "auto",
+			PPSDevice:           "",
+			PPSFallbackSerial:   true,
+			MinSatellites:       4,
+			MaxHDOP:             5.0,
+			LockAcquireSec:      10,
+			HoldoverSec:         30,
+			TimingOffsetMs:      0.0,
+			Anomaly24hThreshold: 3,
+		},
+		Email: EmailConfig{
+			Enabled:                  false,
+			SMTPHost:                 "",
+			SMTPPort:                 587,
+			TLSMode:                  "starttls",
+			SubjectPrefix:            "[sdr-voter]",
+			AlertAccountChanges:      true,
+			AlertSecurityBlocks:      true,
+			AlertGPSAnomalies:        true,
+			AlertHealthFaults:        true,
+			AlertDigitalInterference: true,
+			DigestEnabled:            false,
+			DigestIntervalHours:      24,
+			CooldownMinutes:          15,
+		},
+		Webhook: WebhookConfig{
+			Enabled:  false,
+			Platform: "auto",
 		},
 		Telemetry: TelemetryConfig{
 			PrintIntervalMs: 250,
@@ -296,6 +385,9 @@ func ResetTuningDefaults(c Config) Config {
 	c.Squelch.FastUnkeyMinDB = def.Squelch.FastUnkeyMinDB
 	c.Squelch.RSSIBewMode = def.Squelch.RSSIBewMode
 	c.Squelch.RSSICurve = def.Squelch.RSSICurve
+	c.Squelch.DigitalGate = def.Squelch.DigitalGate
+	c.Squelch.DigitalGateSensitivity = def.Squelch.DigitalGateSensitivity
+	c.Squelch.DigitalGateAction = def.Squelch.DigitalGateAction
 	return c
 }
 
@@ -326,9 +418,17 @@ func SaveFile(path string, cfg Config, includeSecrets bool) error {
 func FormatTOML(c Config, includeSecrets bool) string {
 	clientPass := ""
 	hostPass := ""
+	emailPass := ""
+	webhookURL := ""
+	webhookToken := ""
+	webhookUser := ""
 	if includeSecrets {
 		clientPass = c.Voter.ClientPassword
 		hostPass = c.Voter.HostPassword
+		emailPass = c.Email.Password
+		webhookURL = c.Webhook.URL
+		webhookToken = c.Webhook.AuthToken
+		webhookUser = c.Webhook.UserKey
 	}
 	return fmt.Sprintf(`# Generated by sdr-voter
 
@@ -383,6 +483,9 @@ fast_unkey = %t
 fast_unkey_min_db = %.1f
 rssi_bew_mode = %q
 rssi_curve = %q
+digital_gate = %t
+digital_gate_sensitivity = %q
+digital_gate_action = %q
 
 [audio]
 sink = %q
@@ -406,6 +509,46 @@ gps_lat = %q
 gps_lon = %q
 gps_elev = %q
 
+[gps]
+enabled = %t
+serial_device = %q
+baud_rate = %d
+protocol = %q
+pps_device = %q
+pps_fallback_serial = %t
+min_satellites = %d
+max_hdop = %.1f
+lock_acquire_sec = %d
+holdover_sec = %d
+timing_offset_ms = %.1f
+anomaly_24h_threshold = %d
+
+[email]
+enabled = %t
+smtp_host = %q
+smtp_port = %d
+tls_mode = %q
+username = %q
+password = %q
+from = %q
+to = %q
+subject_prefix = %q
+alert_account_changes = %t
+alert_security_blocks = %t
+alert_gps_anomalies = %t
+alert_health_faults = %t
+alert_digital_interference = %t
+digest_enabled = %t
+digest_interval_hours = %d
+cooldown_minutes = %d
+
+[webhook]
+enabled = %t
+platform = %q
+url = %q
+auth_token = %q
+user_key = %q
+
 [telemetry]
 print_interval_ms = %d
 ring_buffer_size = %d
@@ -420,9 +563,16 @@ web_listen = %q
 		c.Squelch.Mode, c.Squelch.CTCSSHz, c.Squelch.CTCSSToleranceHz, c.Squelch.CTCSSMinSNRDB,
 		c.Squelch.CarrierOpenDBFS, c.Squelch.CarrierCloseDBFS, c.Squelch.QuietingOpenDB, c.Squelch.QuietingCloseDB, c.Squelch.QuietingMaxDB,
 		c.Squelch.AttackMs, c.Squelch.HangMs, c.Squelch.NoiseRefAuto, c.Squelch.FastUnkey, c.Squelch.FastUnkeyMinDB, c.Squelch.RSSIBewMode, c.Squelch.RSSICurve,
+		c.Squelch.DigitalGate, c.Squelch.DigitalGateSensitivity, c.Squelch.DigitalGateAction,
 		c.Audio.Sink, c.Audio.OutputPath, c.Audio.Gated,
 		c.Voter.Enabled, c.Voter.Host, c.Voter.Port, c.Voter.AltHost, c.Voter.AltPort, clientPass, hostPass, c.Voter.GeneralPurpose, c.Voter.TimingMode,
 		c.Voter.FollowHostFlags, c.Voter.DSCP, c.Voter.TxBufferSamples, c.Voter.GPSLat, c.Voter.GPSLon, c.Voter.GPSElev,
+		c.GPS.Enabled, c.GPS.SerialDevice, c.GPS.BaudRate, c.GPS.Protocol, c.GPS.PPSDevice, c.GPS.PPSFallbackSerial,
+		c.GPS.MinSatellites, c.GPS.MaxHDOP, c.GPS.LockAcquireSec, c.GPS.HoldoverSec, c.GPS.TimingOffsetMs, c.GPS.Anomaly24hThreshold,
+		c.Email.Enabled, c.Email.SMTPHost, c.Email.SMTPPort, c.Email.TLSMode, c.Email.Username, emailPass, c.Email.From, c.Email.To, c.Email.SubjectPrefix,
+		c.Email.AlertAccountChanges, c.Email.AlertSecurityBlocks, c.Email.AlertGPSAnomalies, c.Email.AlertHealthFaults, c.Email.AlertDigitalInterference,
+		c.Email.DigestEnabled, c.Email.DigestIntervalHours, c.Email.CooldownMinutes,
+		c.Webhook.Enabled, c.Webhook.Platform, webhookURL, webhookToken, webhookUser,
 		c.Telemetry.PrintIntervalMs, c.Telemetry.RingBufferSize, c.Telemetry.WebEnabled, c.Telemetry.WebListen,
 	)
 }
@@ -717,6 +867,24 @@ func (c *Config) applyKey(section, key, raw string) error {
 				return err
 			}
 			c.Squelch.RSSICurve = strings.ToLower(s)
+		case "digital_gate":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.DigitalGate = v
+		case "digital_gate_sensitivity":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.DigitalGateSensitivity = strings.ToLower(s)
+		case "digital_gate_action":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.DigitalGateAction = strings.ToLower(s)
 		default:
 			return fmt.Errorf("unknown key %s.%s", section, key)
 		}
@@ -838,6 +1006,225 @@ func (c *Config) applyKey(section, key, raw string) error {
 		default:
 			return fmt.Errorf("unknown key %s.%s", section, key)
 		}
+	case "gps":
+		switch key {
+		case "enabled":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.GPS.Enabled = v
+		case "serial_device":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.GPS.SerialDevice = s
+		case "baud_rate":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.GPS.BaudRate = v
+		case "protocol":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.GPS.Protocol = strings.ToLower(s)
+		case "pps_device":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.GPS.PPSDevice = s
+		case "pps_fallback_serial":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.GPS.PPSFallbackSerial = v
+		case "min_satellites":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.GPS.MinSatellites = v
+		case "max_hdop":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.GPS.MaxHDOP = v
+		case "lock_acquire_sec":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.GPS.LockAcquireSec = v
+		case "holdover_sec":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.GPS.HoldoverSec = v
+		case "timing_offset_ms":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.GPS.TimingOffsetMs = v
+		case "anomaly_24h_threshold":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.GPS.Anomaly24hThreshold = v
+		default:
+			return fmt.Errorf("unknown key %s.%s", section, key)
+		}
+	case "email":
+		switch key {
+		case "enabled":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.Enabled = v
+		case "smtp_host":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.SMTPHost = s
+		case "smtp_port":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.SMTPPort = v
+		case "tls_mode":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.TLSMode = strings.ToLower(s)
+		case "username":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.Username = s
+		case "password":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.Password = s
+		case "from":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.From = s
+		case "to":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.To = s
+		case "subject_prefix":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.SubjectPrefix = s
+		case "alert_account_changes":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.AlertAccountChanges = v
+		case "alert_security_blocks":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.AlertSecurityBlocks = v
+		case "alert_gps_anomalies":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.AlertGPSAnomalies = v
+		case "alert_health_faults":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.AlertHealthFaults = v
+		case "alert_digital_interference":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.AlertDigitalInterference = v
+		case "digest_enabled":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.DigestEnabled = v
+		case "digest_interval_hours":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.DigestIntervalHours = v
+		case "cooldown_minutes":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.Email.CooldownMinutes = v
+		default:
+			return fmt.Errorf("unknown key %s.%s", section, key)
+		}
+	case "webhook":
+		switch key {
+		case "enabled":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Webhook.Enabled = v
+		case "platform":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Webhook.Platform = strings.ToLower(s)
+		case "url":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Webhook.URL = s
+		case "auth_token":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Webhook.AuthToken = s
+		case "user_key":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Webhook.UserKey = s
+		default:
+			return fmt.Errorf("unknown key %s.%s", section, key)
+		}
 	case "telemetry":
 		switch key {
 		case "print_interval_ms":
@@ -930,11 +1317,51 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("invalid squelch.rssi_curve %q (expected linear_db or rtcm_compat)", c.Squelch.RSSICurve)
 	}
+	switch c.Squelch.DigitalGateSensitivity {
+	case "", "low", "normal", "high":
+	default:
+		return fmt.Errorf("invalid squelch.digital_gate_sensitivity %q (expected low, normal, or high)", c.Squelch.DigitalGateSensitivity)
+	}
+	switch c.Squelch.DigitalGateAction {
+	case "", "block", "log_only":
+	default:
+		return fmt.Errorf("invalid squelch.digital_gate_action %q (expected block or log_only)", c.Squelch.DigitalGateAction)
+	}
 	if c.Voter.DSCP < 0 || c.Voter.DSCP > 63 {
 		return fmt.Errorf("voter.dscp (%d) must be in [0, 63]", c.Voter.DSCP)
 	}
 	if c.Voter.TxBufferSamples < 0 || c.Voter.TxBufferSamples > 6400 {
 		return fmt.Errorf("voter.tx_buffer_samples (%d) must be in [0, 6400] (0-800 ms @ 8 kHz)", c.Voter.TxBufferSamples)
+	}
+	switch c.GPS.Protocol {
+	case "", "auto", "nmea", "ubx", "tsip":
+	default:
+		return fmt.Errorf("invalid gps.protocol %q (expected auto, nmea, ubx, or tsip)", c.GPS.Protocol)
+	}
+	if c.GPS.BaudRate < 0 || c.GPS.BaudRate > 921600 {
+		return fmt.Errorf("gps.baud_rate (%d) out of range", c.GPS.BaudRate)
+	}
+	if c.GPS.MinSatellites < 0 || c.GPS.MinSatellites > 32 {
+		return fmt.Errorf("gps.min_satellites (%d) must be in [0, 32]", c.GPS.MinSatellites)
+	}
+	if c.GPS.LockAcquireSec < 0 || c.GPS.LockAcquireSec > 300 {
+		return fmt.Errorf("gps.lock_acquire_sec (%d) must be in [0, 300]", c.GPS.LockAcquireSec)
+	}
+	if c.GPS.HoldoverSec < 0 || c.GPS.HoldoverSec > 3600 {
+		return fmt.Errorf("gps.holdover_sec (%d) must be in [0, 3600]", c.GPS.HoldoverSec)
+	}
+	switch c.Email.TLSMode {
+	case "", "starttls", "smtps", "none":
+	default:
+		return fmt.Errorf("invalid email.tls_mode %q (expected starttls, smtps, or none)", c.Email.TLSMode)
+	}
+	if c.Email.SMTPPort < 0 || c.Email.SMTPPort > 65535 {
+		return fmt.Errorf("email.smtp_port (%d) must be in [0, 65535]", c.Email.SMTPPort)
+	}
+	switch c.Webhook.Platform {
+	case "", "auto", "discord", "slack", "ntfy", "pushover", "generic":
+	default:
+		return fmt.Errorf("invalid webhook.platform %q (expected auto, discord, slack, ntfy, pushover, or generic)", c.Webhook.Platform)
 	}
 	switch c.Audio.Sink {
 	case "null", "wav", "raw":

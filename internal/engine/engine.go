@@ -16,6 +16,7 @@ import (
 	"github.com/ne0phaze/sdr-voter/internal/audio"
 	"github.com/ne0phaze/sdr-voter/internal/config"
 	"github.com/ne0phaze/sdr-voter/internal/dsp"
+	"github.com/ne0phaze/sdr-voter/internal/gps"
 	"github.com/ne0phaze/sdr-voter/internal/sdr"
 	"github.com/ne0phaze/sdr-voter/internal/telemetry"
 	"github.com/ne0phaze/sdr-voter/internal/timing"
@@ -48,6 +49,7 @@ type StateSnapshot struct {
 	RFBaseline        *RFBaseline            `json:"rf_baseline,omitempty"`
 	LiveCalibration   *LiveSignalCalibration `json:"live_calibration,omitempty"`
 	Voter             voter.Status           `json:"voter"`
+	GPS               gps.Status             `json:"gps"`
 	Latest            telemetry.Snapshot     `json:"latest"`
 	HasTelemetry      bool                   `json:"has_telemetry"`
 }
@@ -60,6 +62,7 @@ type DiagnosticBundle struct {
 	GeneratedAt time.Time            `json:"generated_at"`
 	Config      config.Config        `json:"config"`
 	Voter       voter.Status         `json:"voter"`
+	GPS         gps.Status           `json:"gps"`
 	LastError   string               `json:"last_error,omitempty"`
 	Snapshots   []telemetry.Snapshot `json:"snapshots"`
 }
@@ -70,23 +73,28 @@ type Engine struct {
 	version string
 	hub     *telemetry.Hub
 
-	mu              sync.RWMutex
-	cfg             config.Config
-	running         bool
-	sourceName      string
-	startedAt       time.Time
-	lastErr         string
-	cancel          context.CancelFunc
-	doneCh          chan struct{}
-	voterCli        *voter.UDPClient
-	lastVoter       voter.Status
-	pipeline        *dsp.Pipeline
-	gainCtrl        sdr.GainController
-	gainMgr         *SmartGainController
-	calibrating     bool
-	calibrateStatus string
-	rfBaseline      *RFBaseline
-	liveCalib       *LiveSignalCalibration
+	mu                    sync.RWMutex
+	cfg                   config.Config
+	running               bool
+	sourceName            string
+	startedAt             time.Time
+	lastErr               string
+	cancel                context.CancelFunc
+	doneCh                chan struct{}
+	voterCli              *voter.UDPClient
+	lastVoter             voter.Status
+	gpsMgr                *gps.Manager
+	lastGPS               gps.Status
+	onGPSAnomaly          func(gps.AnomalyEvent)
+	onHealthFault         func(kind, severity, details string)
+	onDigitalInterference func(DigitalInterferenceEvent)
+	pipeline              *dsp.Pipeline
+	gainCtrl              sdr.GainController
+	gainMgr               *SmartGainController
+	calibrating           bool
+	calibrateStatus       string
+	rfBaseline            *RFBaseline
+	liveCalib             *LiveSignalCalibration
 
 	// Live browser audio subscribers (8 kHz int16 little-endian chunks)
 	audioMu   sync.Mutex
@@ -143,6 +151,61 @@ func (e *Engine) SetConfig(cfg config.Config) {
 	e.mu.Unlock()
 }
 
+// SetGPSAnomalyCallback registers a callback for GPS lock/holdover/PPS/24h anomaly events.
+func (e *Engine) SetGPSAnomalyCallback(fn func(gps.AnomalyEvent)) {
+	e.mu.Lock()
+	e.onGPSAnomaly = fn
+	e.mu.Unlock()
+}
+
+// DigitalInterferenceEvent describes a detected DMR/4FSK/digital-mode interference burst
+// logged to the Audit Log to help operators pinpoint repeater interference.
+type DigitalInterferenceEvent struct {
+	Timestamp   time.Time
+	FrequencyHz int64
+	Mode        string
+	Confidence  float64
+	Gated       bool
+	CarrierDBFS float64
+	QuietingDB  float64
+	CTCSSHz     float64
+	CTCSSMatch  bool
+	Details     string
+}
+
+// SetHealthEventCallback registers a callback for voter failover/disconnect, SDR errors, and clipping faults.
+func (e *Engine) SetHealthEventCallback(fn func(kind, severity, details string)) {
+	e.mu.Lock()
+	e.onHealthFault = fn
+	e.mu.Unlock()
+}
+
+// SetDigitalInterferenceCallback registers a callback invoked when the experimental digital-mode
+// interference gate identifies a DMR/4FSK/digital burst.
+func (e *Engine) SetDigitalInterferenceCallback(fn func(DigitalInterferenceEvent)) {
+	e.mu.Lock()
+	e.onDigitalInterference = fn
+	e.mu.Unlock()
+}
+
+func (e *Engine) emitDigitalInterference(ev DigitalInterferenceEvent) {
+	e.mu.RLock()
+	fn := e.onDigitalInterference
+	e.mu.RUnlock()
+	if fn != nil {
+		fn(ev)
+	}
+}
+
+func (e *Engine) emitHealthFault(kind, severity, details string) {
+	e.mu.RLock()
+	fn := e.onHealthFault
+	e.mu.RUnlock()
+	if fn != nil {
+		fn(kind, severity, details)
+	}
+}
+
 // Start launches the receiver pipeline with cfg. If already running, it restarts cleanly.
 func (e *Engine) Start(cfg config.Config) error {
 	if err := cfg.Validate(); err != nil {
@@ -178,16 +241,36 @@ func (e *Engine) Start(cfg config.Config) error {
 		return err
 	}
 
-	clock := timing.NewGeneralPurposeClock()
+	e.mu.RLock()
+	gpsAnomalyCB := e.onGPSAnomaly
+	e.mu.RUnlock()
+
+	var gpsMgr *gps.Manager
+	if cfg.GPS.Enabled {
+		gpsMgr = gps.NewManager(cfg.GPS, gpsAnomalyCB)
+		gpsMgr.Start(ctx)
+	}
+
+	var clock timing.Provider = timing.NewGeneralPurposeClock()
+	if gpsMgr != nil && !cfg.Voter.GeneralPurpose {
+		clock = gpsMgr.Tracker()
+	}
+
 	var voterCli *voter.UDPClient
 	if cfg.Voter.Enabled {
 		voterCli, err = voter.NewUDPClient(cfg.Voter, clock)
 		if err != nil {
+			if gpsMgr != nil {
+				gpsMgr.Stop()
+			}
 			_ = sink.Close()
 			_ = src.Close()
 			cancel()
 			e.setError(err.Error())
 			return err
+		}
+		if gpsMgr != nil {
+			voterCli.SetGPSProvider(gpsMgr.Tracker())
 		}
 		if cfg.Voter.FollowHostFlags {
 			voterCli.SetHostFlagsCallback(func(connected bool, flags uint8) {
@@ -220,6 +303,8 @@ func (e *Engine) Start(cfg config.Config) error {
 	e.doneCh = doneCh
 	e.voterCli = voterCli
 	e.lastVoter = voter.Status{}
+	e.gpsMgr = gpsMgr
+	e.lastGPS = gps.Status{State: gps.StateDisabled}
 	e.pipeline = pipeline
 	e.gainCtrl = gainCtrl
 	e.gainMgr = gainMgr
@@ -227,7 +312,7 @@ func (e *Engine) Start(cfg config.Config) error {
 	e.calibrateStatus = ""
 	e.mu.Unlock()
 
-	go e.runLoop(ctx, cfg, src, pipeline, sink, clock, voterCli, gainCtrl, gainMgr, doneCh)
+	go e.runLoop(ctx, cfg, src, pipeline, sink, clock, voterCli, gpsMgr, gainCtrl, gainMgr, doneCh)
 	return nil
 }
 
@@ -265,6 +350,7 @@ func (e *Engine) runLoop(
 	sink audio.Sink,
 	clock timing.Provider,
 	voterCli *voter.UDPClient,
+	gpsMgr *gps.Manager,
 	gainCtrl sdr.GainController,
 	gainMgr *SmartGainController,
 	doneCh chan struct{},
@@ -273,13 +359,20 @@ func (e *Engine) runLoop(
 	var frames uint64
 	var readErrors uint64
 	prevSquelchOpen := false
+	prevVoterTXActive := false
+	prevVoterAuth := false
+	prevVoterAlt := false
+	clipStreakFrames := 0
+	prevDigitalDetected := false
+	var lastDigitalLogAt time.Time
 
 	defer close(doneCh)
 	defer func() {
 		var finalVoter voter.Status
+		var finalGPS gps.Status
 		if voterCli != nil {
 			// Always drop COR cleanly on chan_voter if we exit/error while squelch is open.
-			if prevSquelchOpen {
+			if prevVoterTXActive {
 				var quiet voter.Frame
 				quiet.Timestamp = clock.NextFrameTimestamp()
 				quiet.RSSI = 0
@@ -290,6 +383,12 @@ func (e *Engine) runLoop(
 			}
 			_ = voterCli.Close()
 			finalVoter = voterCli.Status()
+		}
+		if gpsMgr != nil {
+			finalGPS = gpsMgr.Status()
+			gpsMgr.Stop()
+		} else {
+			finalGPS = gps.Status{State: gps.StateDisabled}
 		}
 		_ = sink.Close()
 		_ = src.Close()
@@ -312,11 +411,13 @@ func (e *Engine) runLoop(
 		e.mu.Lock()
 		e.running = false
 		e.voterCli = nil
+		e.gpsMgr = nil
 		e.pipeline = nil
 		e.gainCtrl = nil
 		e.calibrating = false
 		e.calibrateStatus = ""
 		e.lastVoter = finalVoter
+		e.lastGPS = finalGPS
 		e.mu.Unlock()
 	}()
 
@@ -336,7 +437,9 @@ func (e *Engine) runLoop(
 					return
 				}
 				readErrors++
-				e.setError(fmt.Sprintf("iq read error: %v", rerr))
+				msg := fmt.Sprintf("iq read error: %v", rerr)
+				e.setError(msg)
+				e.emitHealthFault("sdr_read_error", "critical", fmt.Sprintf("SDR capture stopped on %s: %v", src.Name(), rerr))
 				return
 			}
 		}
@@ -365,15 +468,21 @@ func (e *Engine) runLoop(
 
 		// Stream 20 ms G.711 mu-law + RSSI frames to chan_voter when squelch/PL is open
 		// (unless a manual/auto parrot playback clip is currently transmitting over voter).
-		// Send a closing RSSI=0 frame on squelch close, or continuously when host sets SendAudioAlways.
+		// In strict RTCM GPS voting mode (!GeneralPurpose), voting TX is gated on GPS lock/holdover:
+		// when lock expires, drop COR cleanly and resume automatically upon re-lock.
+		votingAllowed := true
+		if !cfg.Voter.GeneralPurpose {
+			votingAllowed = gpsMgr != nil && gpsMgr.Tracker().IsVotingAllowed()
+		}
 		if voterCli != nil && !e.isVoterPlaying() {
-			if res.Squelch.SquelchOpen {
+			if votingAllowed && res.Squelch.SquelchOpen {
 				_ = voterCli.SendAudioFrame(voter.Frame{
 					Timestamp: frameTS,
 					RSSI:      res.Squelch.RSSI,
 					Mulaw:     res.Mulaw,
 				})
-			} else if prevSquelchOpen || voterCli.SendAudioAlways() {
+				prevVoterTXActive = true
+			} else if prevVoterTXActive || (votingAllowed && voterCli.SendAudioAlways()) {
 				var quiet voter.Frame
 				quiet.Timestamp = frameTS
 				quiet.RSSI = 0
@@ -381,7 +490,29 @@ func (e *Engine) runLoop(
 					quiet.Mulaw[i] = 0xFF // mu-law silence
 				}
 				_ = voterCli.SendAudioFrame(quiet)
+				prevVoterTXActive = false
 			}
+			// Periodically check voter connection / failover transitions (~1 Hz = every 50 frames).
+			if frames%50 == 0 {
+				vst := voterCli.Status()
+				if prevVoterAuth && !vst.Authenticated {
+					e.emitHealthFault("voter_disconnected", "warn", fmt.Sprintf("AllStarLink chan_voter link lost to %s (%s)", vst.RemoteAddr, vst.LastError))
+				}
+				if !prevVoterAlt && vst.UsingAltHost {
+					e.emitHealthFault("voter_failover", "warn", fmt.Sprintf("AllStarLink chan_voter failed over to alternate host %s", vst.RemoteAddr))
+				}
+				prevVoterAuth = vst.Authenticated
+				prevVoterAlt = vst.UsingAltHost
+			}
+		}
+		// Detect sustained severe ADC clipping (>= 5% for 10 continuous seconds = 500 frames).
+		if res.ADCClipPercent >= 5.0 {
+			clipStreakFrames++
+			if clipStreakFrames == 500 {
+				e.emitHealthFault("adc_clipping", "warn", fmt.Sprintf("Sustained severe ADC clipping (%.1f%% clip, wideband %.1f dBFS) for >10s — reduce RF gain or verify bandpass filtering", res.ADCClipPercent, res.WidebandDBFS))
+			}
+		} else {
+			clipStreakFrames = 0
 		}
 		e.fanOutAudio(res.PCM16[:])
 		e.handleAutoRecord(res.Squelch.SquelchOpen, prevSquelchOpen)
@@ -390,6 +521,31 @@ func (e *Engine) runLoop(
 
 		// Smart Auto RF Gain (fast anti-clip protection + slow non-pumping recovery).
 		now := time.Now().UTC()
+		if res.Squelch.DigitalModeDetected {
+			if !prevDigitalDetected && (lastDigitalLogAt.IsZero() || now.Sub(lastDigitalLogAt) >= 15*time.Second) {
+				lastDigitalLogAt = now
+				actionLabel := "logged only"
+				if res.Squelch.DigitalGated {
+					actionLabel = "squelch gated"
+				}
+				details := fmt.Sprintf("Detected %s digital interference on %.4f MHz (%s, confidence %.0f%%, carrier %.1f dBFS, quieting %.1f dB, PL matched=%t)",
+					res.Squelch.DigitalModeType, float64(cfg.SDR.FrequencyHz)/1e6, actionLabel,
+					res.Squelch.DigitalConfidence*100, res.Squelch.CarrierDBFS, res.Squelch.RawQuietingDB, res.CTCSS.Matched)
+				e.emitDigitalInterference(DigitalInterferenceEvent{
+					Timestamp:   now,
+					FrequencyHz: cfg.SDR.FrequencyHz,
+					Mode:        res.Squelch.DigitalModeType,
+					Confidence:  res.Squelch.DigitalConfidence,
+					Gated:       res.Squelch.DigitalGated,
+					CarrierDBFS: res.Squelch.CarrierDBFS,
+					QuietingDB:  res.Squelch.RawQuietingDB,
+					CTCSSHz:     res.CTCSS.DetectedHz,
+					CTCSSMatch:  res.CTCSS.Matched,
+					Details:     details,
+				})
+			}
+		}
+		prevDigitalDetected = res.Squelch.DigitalModeDetected
 		if gainCtrl != nil && gainMgr != nil {
 			if newGain, changed := gainMgr.Update(now, res.ADCClipPercent, res.WidebandDBFS, res.Squelch.CarrierDBFS, res.Squelch.SquelchOpen); changed {
 				_ = gainCtrl.SetGainDB(newGain)
@@ -404,38 +560,42 @@ func (e *Engine) runLoop(
 		}
 
 		snap := telemetry.Snapshot{
-			Timestamp:          now,
-			Backend:            src.Name(),
-			FrequencyHz:        cfg.SDR.FrequencyHz,
-			SampleRateHz:       src.SampleRateHz(),
-			CarrierPresent:     res.Squelch.CarrierPresent,
-			CarrierDBFS:        res.Squelch.CarrierDBFS,
-			NoiseFloorDB:       res.Squelch.NoiseFloorDB,
-			NoisePowerDB:       res.Squelch.NoisePowerDB,
-			QuietingDB:         res.Squelch.QuietingDB,
-			CTCSSDetectedHz:    res.CTCSS.DetectedHz,
-			CTCSSSNRDB:         res.CTCSS.SNRDB,
-			CTCSSMatched:       res.CTCSS.Matched,
-			SquelchOpen:        res.Squelch.SquelchOpen,
-			TailMuted:          res.TailMuted,
-			FastUnkey:          res.Squelch.FastUnkey,
-			RSSIHeld:           res.Squelch.RSSIHeld,
-			RSSI:               res.Squelch.RSSI,
-			AudioRMSDBFS:       res.AudioRMSDBFS,
-			PreAGCAudioRMSDBFS: res.PreAGCAudioRMSDBFS,
-			AudioAGCGainDB:     res.AudioAGCGainDB,
-			VoicePeakDevHz:     res.VoicePeakDevHz,
-			OutPeakDevHz:       res.OutPeakDevHz,
-			FreqOffsetHz:       res.FreqOffsetHz,
-			SpectrumDB:         res.SpectrumDB,
-			SpectrumSpanHz:     res.SpectrumSpanHz,
-			WidebandDBFS:       res.WidebandDBFS,
-			ActiveGainDB:       activeGain,
-			GainMode:           activeGainMode,
-			ADCClipPercent:     res.ADCClipPercent,
-			ADCClipped:         res.ADCClipped,
-			FramesProcessed:    frames,
-			IQReadErrors:       readErrors,
+			Timestamp:           now,
+			Backend:             src.Name(),
+			FrequencyHz:         cfg.SDR.FrequencyHz,
+			SampleRateHz:        src.SampleRateHz(),
+			CarrierPresent:      res.Squelch.CarrierPresent,
+			CarrierDBFS:         res.Squelch.CarrierDBFS,
+			NoiseFloorDB:        res.Squelch.NoiseFloorDB,
+			NoisePowerDB:        res.Squelch.NoisePowerDB,
+			QuietingDB:          res.Squelch.QuietingDB,
+			CTCSSDetectedHz:     res.CTCSS.DetectedHz,
+			CTCSSSNRDB:          res.CTCSS.SNRDB,
+			CTCSSMatched:        res.CTCSS.Matched,
+			SquelchOpen:         res.Squelch.SquelchOpen,
+			TailMuted:           res.TailMuted,
+			FastUnkey:           res.Squelch.FastUnkey,
+			RSSIHeld:            res.Squelch.RSSIHeld,
+			RSSI:                res.Squelch.RSSI,
+			DigitalModeDetected: res.Squelch.DigitalModeDetected,
+			DigitalModeType:     res.Squelch.DigitalModeType,
+			DigitalConfidence:   res.Squelch.DigitalConfidence,
+			DigitalGated:        res.Squelch.DigitalGated,
+			AudioRMSDBFS:        res.AudioRMSDBFS,
+			PreAGCAudioRMSDBFS:  res.PreAGCAudioRMSDBFS,
+			AudioAGCGainDB:      res.AudioAGCGainDB,
+			VoicePeakDevHz:      res.VoicePeakDevHz,
+			OutPeakDevHz:        res.OutPeakDevHz,
+			FreqOffsetHz:        res.FreqOffsetHz,
+			SpectrumDB:          res.SpectrumDB,
+			SpectrumSpanHz:      res.SpectrumSpanHz,
+			WidebandDBFS:        res.WidebandDBFS,
+			ActiveGainDB:        activeGain,
+			GainMode:            activeGainMode,
+			ADCClipPercent:      res.ADCClipPercent,
+			ADCClipped:          res.ADCClipped,
+			FramesProcessed:     frames,
+			IQReadErrors:        readErrors,
 		}
 		e.hub.Publish(snap)
 	}
@@ -1365,6 +1525,8 @@ func (e *Engine) State() StateSnapshot {
 	lastErr := e.lastErr
 	vcli := e.voterCli
 	lastV := e.lastVoter
+	gpsMgr := e.gpsMgr
+	lastG := e.lastGPS
 	liveGain := e.gainCtrl != nil
 	calibrating := e.calibrating
 	calibStatus := e.calibrateStatus
@@ -1383,6 +1545,12 @@ func (e *Engine) State() StateSnapshot {
 	vstat := lastV
 	if vcli != nil {
 		vstat = vcli.Status()
+	}
+	gstat := lastG
+	if gpsMgr != nil {
+		gstat = gpsMgr.Status()
+	} else if gstat.State == "" {
+		gstat.State = gps.StateDisabled
 	}
 
 	e.recMu.Lock()
@@ -1431,6 +1599,7 @@ func (e *Engine) State() StateSnapshot {
 		RFBaseline:        baseline,
 		LiveCalibration:   liveCalib,
 		Voter:             vstat,
+		GPS:               gstat,
 		Latest:            latest,
 		HasTelemetry:      hasLatest,
 	}
@@ -1443,6 +1612,8 @@ func (e *Engine) ExportDiagnosticJSON() ([]byte, error) {
 	lastErr := e.lastErr
 	vcli := e.voterCli
 	lastV := e.lastVoter
+	gpsMgr := e.gpsMgr
+	lastG := e.lastGPS
 	e.mu.RUnlock()
 
 	if safeCfg.Voter.ClientPassword != "" {
@@ -1451,10 +1622,28 @@ func (e *Engine) ExportDiagnosticJSON() ([]byte, error) {
 	if safeCfg.Voter.HostPassword != "" {
 		safeCfg.Voter.HostPassword = "***REDACTED***"
 	}
+	if safeCfg.Email.Password != "" {
+		safeCfg.Email.Password = "***REDACTED***"
+	}
+	if safeCfg.Webhook.URL != "" {
+		safeCfg.Webhook.URL = "***REDACTED***"
+	}
+	if safeCfg.Webhook.AuthToken != "" {
+		safeCfg.Webhook.AuthToken = "***REDACTED***"
+	}
+	if safeCfg.Webhook.UserKey != "" {
+		safeCfg.Webhook.UserKey = "***REDACTED***"
+	}
 
 	vstat := lastV
 	if vcli != nil {
 		vstat = vcli.Status()
+	}
+	gstat := lastG
+	if gpsMgr != nil {
+		gstat = gpsMgr.Status()
+	} else if gstat.State == "" {
+		gstat.State = gps.StateDisabled
 	}
 
 	bundle := DiagnosticBundle{
@@ -1464,6 +1653,7 @@ func (e *Engine) ExportDiagnosticJSON() ([]byte, error) {
 		GeneratedAt: time.Now().UTC(),
 		Config:      safeCfg,
 		Voter:       vstat,
+		GPS:         gstat,
 		LastError:   lastErr,
 		Snapshots:   e.hub.History(),
 	}

@@ -268,8 +268,10 @@
     <span class="pill" id="pillSql"><span class="dot"></span><span id="txtSql">SQL CLOSED</span></span>
     <span class="pill" id="pillPL"><span class="dot"></span><span id="txtPL">PL ---</span></span>
     <span class="pill err hidden" id="pillClip"><span class="dot"></span><span id="txtClip">ADC CLIP</span></span>
+    <span class="pill warn hidden" id="pillDigital"><span class="dot"></span><span id="txtDigital">DIGITAL RF</span></span>
+    <span class="pill hidden" id="pillGPS"><span class="dot"></span><span id="txtGPS">GPS OFF</span></span>
     <span class="pill" id="pillVoter"><span class="dot"></span><span id="txtVoter">VOTER OFF</span></span>
-    <label id="expToggleWrap" class="pill hidden" style="cursor:pointer;user-select:none;" title="Show experimental tools: Voice Audio AGC &amp; Soft Limiter, Idle RF Baseline, and Live Signal Test">
+    <label id="expToggleWrap" class="pill hidden" style="cursor:pointer;user-select:none;" title="Show experimental tools: Digital-Mode Interference Gate (DMR/4FSK), Voice Audio AGC &amp; Soft Limiter, Idle RF Baseline, and Live Signal Test">
       <input id="chkExperimental" type="checkbox" style="margin:0;width:auto" />
       <span>&#129514; Exp</span>
     </label>
@@ -504,6 +506,29 @@
             </label>
             <div class="hint" style="align-self:center;margin:0;">Use <strong>RTCM Hybrid Compat</strong> when voting alongside hardware RTCM boards.</div>
           </div>
+
+          <div id="expDigitalGate" class="exp-only hidden stack" style="gap:8px">
+            <hr style="margin:4px 0" />
+            <label class="inline"><input id="digitalGate" type="checkbox" /> <strong>&#129514; Digital-Mode Interference Gate (Experimental — DMR / 4FSK / P25 / YSF / D-STAR)</strong></label>
+            <div class="grid2">
+              <label>
+                Action on Detection
+                <select id="digitalGateAction">
+                  <option value="block" selected>Block &amp; Log (Suppress Squelch + Audit)</option>
+                  <option value="log_only">Log Only (Monitor &amp; Audit — No Audio Block)</option>
+                </select>
+              </label>
+              <label>
+                Detection Sensitivity
+                <select id="digitalGateSensitivity">
+                  <option value="normal" selected>Normal (60 ms confirm — Recommended)</option>
+                  <option value="high">High (40 ms confirm — Aggressive)</option>
+                  <option value="low">Low (100 ms confirm — Conservative)</option>
+                </select>
+              </label>
+            </div>
+            <div class="hint" style="margin:0;">Zero added audio latency (&lt;0.3% CPU; bypassed when unchecked). Identifies DMR TDMA burst pulsing and broadband 4FSK/GMSK discriminator signatures while passing analog voice, dead carriers, CW IDs, and test tones. Tip: test with <strong>Log Only</strong> first and review <code>digital_interference</code> entries in the Audit Log.</div>
+          </div>
         </div>
       </section>
 
@@ -692,7 +717,74 @@
       </section>
 
       <section class="card">
-        <h2>4. Live Audio Monitor &amp; Diagnostic Capture</h2>
+        <h2>4. Hardware GPS Receiver &amp; 1PPS Timing</h2>
+        <div class="stack" style="gap:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <label class="inline"><input id="gpsEnabled" type="checkbox" /> <strong>Enable Hardware GPS / 1PPS Timing</strong></label>
+            <span id="gpsScanBadge" class="badge b-info" style="font-size:0.66rem;text-transform:none;">Click device to scan</span>
+          </div>
+          <div id="gpsVotingHint" class="hint hidden" style="margin:0;color:var(--ok);"></div>
+          <div class="grid3">
+            <label>
+              Serial Device (USB / UART)
+              <select id="gpsSerialDevice">
+                <option value="">None / Click to scan...</option>
+              </select>
+            </label>
+            <label>
+              Baud Rate
+              <select id="gpsBaudRate">
+                <option value="4800">4800</option>
+                <option value="9600" selected>9600</option>
+                <option value="19200">19200</option>
+                <option value="38400">38400</option>
+                <option value="57600">57600</option>
+                <option value="115200">115200</option>
+              </select>
+            </label>
+            <label>
+              GPS Protocol
+              <select id="gpsProtocol">
+                <option value="auto" selected>Auto (NMEA / UBX / TSIP)</option>
+                <option value="nmea">NMEA 0183</option>
+                <option value="ubx">u-blox UBX</option>
+                <option value="tsip">Trimble TSIP</option>
+              </select>
+            </label>
+          </div>
+          <div class="grid2" style="align-items:end">
+            <label>
+              1PPS Device (Linux <code>/dev/pps*</code> GPIO / DCD)
+              <select id="gpsPPSDevice">
+                <option value="">None (Serial UTC only)</option>
+              </select>
+            </label>
+            <label class="inline" style="min-height:36px;"><input id="gpsPPSFallback" type="checkbox" checked /> Safety fallback to Serial UTC on PPS drop (logged)</label>
+          </div>
+          <div id="gpsDetectHint" class="hint hidden" style="margin-top:-4px;"></div>
+          <div class="grid3">
+            <label>Min Satellites <input id="gpsMinSats" type="number" min="1" max="32" value="4" /></label>
+            <label>Max HDOP <input id="gpsMaxHDOP" type="number" step="0.5" min="0" max="50" value="5.0" /></label>
+            <label>Lock Acquire (s) <input id="gpsAcquireSec" type="number" min="1" max="120" value="10" /></label>
+          </div>
+          <div class="grid3">
+            <label>Holdover (s) <input id="gpsHoldoverSec" type="number" min="1" max="600" value="30" /></label>
+            <label>GPS/DSP Offset (ms) <input id="gpsTimingOffsetMs" type="number" step="0.5" min="-500" max="500" value="0.0" /></label>
+            <label>24h Anomaly Escalation <input id="gpsAnomalyThresh" type="number" min="1" max="50" value="3" /></label>
+          </div>
+          <hr style="margin:2px 0" />
+          <div class="metrics" style="margin-bottom:0">
+            <div class="metric"><div class="k">GPS Lock State</div><div class="v" id="valGPSState">Disabled</div></div>
+            <div class="metric"><div class="k">Satellites / HDOP</div><div class="v" id="valGPSSats">--</div></div>
+            <div class="metric"><div class="k">1PPS Status / Jitter</div><div class="v" id="valGPSPPS">--</div></div>
+            <div class="metric"><div class="k">24h Anomalies</div><div class="v" id="valGPSAnom">0</div></div>
+          </div>
+          <div id="valGPSCoords" class="hint" style="margin:0;font-family:var(--mono);"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>5. Live Audio Monitor &amp; Diagnostic Capture</h2>
         <div class="btn-row" style="margin-top:0">
           <button id="btnListen" type="button">&#128266; Listen Live</button>
           <button id="btnRecord" type="button">&#9679; Record Audio (WAV)</button>
@@ -758,6 +850,85 @@
 
     <section class="card">
       <h2>
+        <span>Alerts, Webhooks &amp; Scheduled Health Reports</span>
+        <span style="display:flex;gap:6px;align-items:center;">
+          <span id="emailStatusBadge" class="badge b-info" style="font-size:0.7rem;">SMTP Off</span>
+          <span id="webhookStatusBadge" class="badge b-info" style="font-size:0.7rem;">Webhook Off</span>
+        </span>
+      </h2>
+      <div class="stack" style="gap:10px">
+        <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;">
+          <label class="inline" style="font-size:0.8rem;"><input id="emailAlertAccounts" type="checkbox" checked /> Account changes (immediate)</label>
+          <label class="inline" style="font-size:0.8rem;"><input id="emailAlertSecurity" type="checkbox" checked /> Automated login &amp; intrusion blocks</label>
+          <label class="inline" style="font-size:0.8rem;"><input id="emailAlertGPS" type="checkbox" checked /> GPS lock &amp; 24h anomalies</label>
+          <label class="inline" style="font-size:0.8rem;"><input id="emailAlertDigital" type="checkbox" checked /> Digital RF interference</label>
+          <label class="inline" style="font-size:0.8rem;"><input id="emailAlertHealth" type="checkbox" checked /> Voter / SDR / ADC faults</label>
+          <label class="inline" style="font-size:0.8rem;"><input id="emailDigestEnabled" type="checkbox" /> Health Digest every</label>
+          <input id="emailDigestHours" type="number" min="1" max="168" value="24" style="width:68px;min-height:30px;padding:3px 6px;" />
+          <span style="font-size:0.78rem;color:var(--muted);">hrs</span>
+        </div>
+
+        <hr style="margin:2px 0" />
+        <div class="grid3">
+          <label class="inline" style="min-height:36px;"><input id="emailEnabled" type="checkbox" /> <strong>Enable SMTP Email</strong></label>
+          <label>SMTP Host <input id="emailHost" type="text" placeholder="smtp.example.org" /></label>
+          <div class="grid2">
+            <label>Port <input id="emailPort" type="number" min="1" max="65535" value="587" /></label>
+            <label>
+              TLS Mode
+              <select id="emailTLSMode">
+                <option value="starttls" selected>STARTTLS (587)</option>
+                <option value="smtps">SMTPS (465)</option>
+                <option value="none">None / Relay (25)</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="grid3">
+          <label>SMTP Username <input id="emailUser" type="text" autocomplete="off" placeholder="optional for local relay" /></label>
+          <label>SMTP Password <input id="emailPass" type="password" autocomplete="new-password" placeholder="leave blank to keep saved" /></label>
+          <label>Subject Prefix <input id="emailSubjectPrefix" type="text" value="[sdr-voter]" /></label>
+        </div>
+        <div class="grid3">
+          <label>From Address <input id="emailFrom" type="text" placeholder="sdr-voter@example.org" /></label>
+          <label>To Recipients (comma-separated) <input id="emailTo" type="text" placeholder="admin@example.org" /></label>
+          <label>Alert Cooldown (min) <input id="emailCooldownMin" type="number" min="1" max="1440" value="15" /></label>
+        </div>
+
+        <hr style="margin:2px 0" />
+        <div class="grid3">
+          <label class="inline" style="min-height:36px;"><input id="webhookEnabled" type="checkbox" /> <strong>Enable Webhook (Discord / Slack / Push)</strong></label>
+          <label>
+            Platform
+            <select id="webhookPlatform">
+              <option value="auto" selected>Auto-Detect from URL</option>
+              <option value="discord">Discord Channel Webhook</option>
+              <option value="slack">Slack Incoming Webhook</option>
+              <option value="ntfy">ntfy (ntfy.sh / Self-Hosted)</option>
+              <option value="pushover">Pushover Mobile Push</option>
+              <option value="generic">Generic JSON Webhook</option>
+            </select>
+          </label>
+          <label>Webhook URL <input id="webhookURL" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/..." /></label>
+        </div>
+        <div class="grid2">
+          <label>Auth / App Token (optional — ntfy Bearer, Pushover App Token, Generic Bearer) <input id="webhookToken" type="password" autocomplete="new-password" placeholder="optional" /></label>
+          <label>Pushover User Key (Pushover only) <input id="webhookUserKey" type="password" autocomplete="new-password" placeholder="optional (Pushover)" /></label>
+        </div>
+        <div class="hint" style="margin-top:-4px;">See <strong>Manual &rarr; Section 7</strong> for step-by-step setup guides for Discord, Slack, ntfy, Pushover, and Generic JSON integrations.</div>
+
+        <div class="btn-row" style="margin-top:0">
+          <button id="btnSaveEmail" class="primary" type="button">Save Notification Settings</button>
+          <button id="btnTestEmail" type="button">Send Test Email</button>
+          <button id="btnTestWebhook" type="button">Send Test Webhook</button>
+          <button id="btnDigestNow" type="button">Send Health Digest Now</button>
+        </div>
+        <div id="emailStatusLine" class="hint" style="margin:0;font-family:var(--mono);"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>
         <span>Audit Log <span id="auditSizeBadge" style="font-size:0.74rem;color:var(--muted);font-weight:500;"></span></span>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
           <input id="auditFilter" type="text" placeholder="Filter user, IP, country, ISP..." style="width:205px;min-height:30px;padding:4px 8px;font-size:0.78rem;" />
@@ -810,24 +981,38 @@
         <li><strong>Squelch Thresholds &amp; 6th-Order Noise Detector:</strong> Default <code>Quieting Open = 6.0 dB</code>, <code>Close = 3.5 dB</code>, and <code>Carrier Open = -65 dBFS</code> allow weak portable signals to open cleanly while CTCSS + 6th-order out-of-band FM noise quieting reject idle receiver noise.</li>
         <li><strong>Fast Unkey &amp; Squelch-Tail Eliminator (STE):</strong> An 80 ms audio lookahead buffer mutes unkey noise bursts before reaching AllStarLink. <em>Fast Unkey</em> provides immediate COR drop when strong signals (above <code>Fast Unkey Min</code>, default <code>16.0 dB</code>) unkey cleanly while retaining full <code>Hang / Tail</code> protection for weak mobile signals.</li>
         <li><strong>BEW RSSI Hold &amp; RSSI Voting Curve:</strong> <em>Baseband Examination Window (BEW)</em> holds RSSI steady during high-deviation voice peaks so speech modulation does not depress reported RSSI. Select <code>Linear dB</code> for all-SDR deployments or <code>RTCM Hybrid Compat</code> when voting alongside hardware RTCM receivers.</li>
-        <li><strong>Reset RF / Audio / Squelch Defaults:</strong> Restores standard default manual RF (<code>240 kSPS</code>, <code>35.0 dB</code>, Low-Latency USB), audio (<code>0.80x</code>, flat), and squelch parameters while preserving your frequency, PL tone, and AllStarLink voter credentials.</li>
+        <li><strong>Experimental Digital-Mode Interference Gate (&#129514; Exp):</strong> Revealed when <strong>&#129514; Exp</strong> is checked in the top bar (default OFF; zero CPU when disabled and <strong>0 ms added audio latency</strong>). Compares baseband IQ envelopes (detecting DMR 30 ms / 16.67 Hz TDMA pulsing) and 48 kHz FM discriminator waveform statistics (2.0–4.8 kHz symbol-clock energy ratio, flat 4FSK/GMSK kurtosis, and transition slew rate) against analog FM voice, dead carriers, CW IDs, and test tones. Strong locked CTCSS signals receive an extra safety margin. Start in <strong>Log Only</strong> mode to observe <code>digital_interference</code> Audit Log entries before switching to <strong>Block &amp; Log</strong>; uncheck at any time to disable immediately.</li>
+        <li><strong>Reset RF / Audio / Squelch Defaults:</strong> Restores standard default manual RF (<code>240 kSPS</code>, <code>35.0 dB</code>, Low-Latency USB), audio (<code>0.80x</code>, flat), and squelch parameters (including turning off experimental gates) while preserving your frequency, PL tone, and AllStarLink voter credentials.</li>
       </ul>
 
-      <h3>5. AllStarLink chan_voter Configuration, Deviation Meter &amp; RTCM Buffer</h3>
+      <h3>5. AllStarLink chan_voter, Hardware GPS / 1PPS Voting &amp; RTCM Lock Logic</h3>
       <ul>
-        <li><strong>Voter Client Operation:</strong> Enable Voter streaming only with a real RF backend (<code>rtlsdr</code> or <code>rtl_tcp</code>) — never with the synthetic generator on a live repeater. Standard UDP ports are <code>1667</code> (AllStarLink 3) and <code>667</code> (legacy ASL2). Leave <em>General-Purpose (0x0020)</em> checked for non-GPS-disciplined operation; hardware GPS/1PPS time-synchronized multi-site simulcast/voting is not yet implemented.</li>
-        <li><strong>Failover, Host Flags, QoS &amp; Site Metadata:</strong> Configure an optional <em>Alt Failover Host/Port</em> for automatic peer failover, <em>Follow Host Flags</em> to honor host Payload Type 0 audio options (<code>FlatAudio</code>, <code>NoSubAudibleHPF</code>, <code>SendAudioAlways</code>), <em>UDP QoS DSCP</em> (default <code>48</code> / CS6), and optional static <em>Site GPS Coordinates</em> for Payload Type 2 keep-alives.</li>
-        <li><strong>Voter Audio Deviation Meter (0–5 kHz ASL) &amp; Live Audio Gain:</strong> Calibrated to the AllStarLink RX Voice Display standard (<code>chan_simpleusb</code> / <code>chan_usbradio</code> / RTCM Menu 97, where <code>3.0 kHz = -13.4 dBFS</code> peak) alongside live output Speech RMS in <code>dBFS</code> (ASL Node 55553 nominal range: <code>-32 to -25 dBFS</code>). Signed-in operators can adjust <strong>Live Audio Gain</strong> directly below the meter (or via <em>Apply Audio Live</em> in Section 2) without restarting the receiver or dropping the voter link.</li>
-        <li><strong>RTCM TX Buffer (<code>tx_buffer_samples</code>):</strong> Mirrors RTCM Menu 7 (<code>8 samples = 1 ms</code>, <code>0–6400</code> samples = <code>0–800 ms</code>) to configure outbound audio delay and absorb USB or network jitter; adjustable live via <em>Apply Buffer Live</em>.</li>
-        <li><strong>Live Monitoring, Capture &amp; Experimental Tools (&#129514; Exp):</strong> Section 4 provides real-time browser audio monitoring, WAV and raw <code>.cu8</code> IQ recording, Auto-Record TX, Repeater Echo / Auto-Parrot testing, TOML Import/Export, and Diagnostic JSON bundles. Check <strong>&#129514; Exp</strong> in the top-right status bar to reveal experimental <strong>Voice Audio AGC &amp; Soft Limiter</strong> and <strong>Idle RF Baseline / Live Signal Test</strong> calibration tools.</li>
+        <li><strong>Voter Client Modes:</strong> Enable Voter streaming only with a real RF backend (<code>rtlsdr</code> or <code>rtl_tcp</code>) — never with the synthetic generator on a live repeater. Standard UDP ports are <code>1667</code> (AllStarLink 3) and <code>667</code> (legacy ASL2). Keep <em>General-Purpose (0x0020)</em> checked for non-GPS / mix-mode operation, or uncheck it with <strong>Hardware GPS / 1PPS Timing</strong> enabled for true multi-site GPS-timestamped voting.</li>
+        <li><strong>Hardware GPS &amp; 1PPS Interfaces:</strong> Supports USB/UART serial receivers (<code>/dev/ttyACM*</code>, <code>/dev/ttyUSB*</code>, Raspberry Pi GPIO UART <code>/dev/serial0</code> / <code>/dev/ttyAMA*</code>, Windows <code>COM*</code>) and Linux kernel 1PPS (<code>/dev/pps0</code> via Raspberry Pi <code>dtoverlay=pps-gpio,gpiopin=18</code> or serial DCD <code>pps-ldisc</code>) with on-demand device scanning in Section 4. Auto-detects or locks to <strong>NMEA 0183</strong>, <strong>u-blox UBX</strong> (<code>NAV-PVT</code> / <code>TIM-TP</code>), or <strong>Trimble TSIP</strong> (<code>0x8F-AB</code> / <code>0x8F-AC</code>).</li>
+        <li><strong>Strict RTCM Signal Lock &amp; Holdover:</strong> Requires valid UTC time, navigation fix meeting <code>Min Satellites</code> and <code>Max HDOP</code>, and steady 1PPS pulses for <code>Lock Acquire</code> consecutive seconds (default <code>10s</code>) before asserting <code>LOCKED</code>. Momentary weather or sky-view fades enter monotonic <code>HOLDOVER</code> (default <code>30s</code>). If holdover expires, strict RTCM behavior transitions to <code>UNLOCKED</code>, drops COR cleanly, pauses voted audio TX until GPS re-locks, and resumes automatically upon re-lock. Enable <em>Safety fallback to Serial UTC</em> if you want serial UTC to bridge temporary 1PPS dropouts (logged as an anomaly).</li>
+        <li><strong>GPS/DSP Timing Offset &amp; 24h Anomaly Tracking:</strong> Use <em>GPS/DSP Offset (ms)</em> to align SDR USB/DSP capture latency with hardware RTCM receivers in <code>chan_voter</code>'s ring buffer. All holdovers, lock losses, PPS dropouts/jitter, and satellite drops are tracked in a rolling 24-hour window; exceeding the <em>24h Anomaly Escalation</em> threshold (default <code>3</code>) logs a critical Audit event and triggers an Email alert.</li>
+        <li><strong>Failover, Host Flags, QoS &amp; Site Metadata:</strong> Configure an optional <em>Alt Failover Host/Port</em> for automatic peer failover, <em>Follow Host Flags</em> (<code>FlatAudio</code>, <code>NoSubAudibleHPF</code>, <code>SendAudioAlways</code>), <em>UDP QoS DSCP</em> (default <code>48</code> / CS6), and live GPS (or static fallback) site coordinates for Payload Type 2 keep-alives.</li>
+        <li><strong>Voter Audio Deviation Meter (0–5 kHz ASL), Live Audio Gain &amp; RTCM Buffer:</strong> Calibrated to the AllStarLink RX Voice Display standard (<code>3.0 kHz = -13.4 dBFS</code> peak) alongside live output Speech RMS (ASL Node 55553 nominal range: <code>-32 to -25 dBFS</code>). Adjust <strong>Live Audio Gain</strong> and <strong>RTCM TX Buffer</strong> (<code>0–6400</code> samples @ 8 kHz = <code>0–800 ms</code>) live without restarting the receiver.</li>
+        <li><strong>Live Monitoring, Capture &amp; Experimental Tools (&#129514; Exp):</strong> Section 5 provides real-time browser audio monitoring, WAV and raw <code>.cu8</code> IQ recording, Auto-Record TX, Repeater Echo / Auto-Parrot testing, TOML Import/Export, and Diagnostic JSON bundles. Check <strong>&#129514; Exp</strong> in the top-right status bar to reveal experimental <strong>Voice Audio AGC &amp; Soft Limiter</strong> and <strong>Idle RF Baseline / Live Signal Test</strong> calibration tools.</li>
       </ul>
 
-      <h3>6. Security, Visitor Privacy, Reverse Proxies &amp; GeoIP Audit Logging</h3>
+      <h3>6. Security, Visitor Privacy, Email Reports &amp; Audit Logging</h3>
       <ul>
         <li><strong>Public vs. Authenticated Views:</strong> Unauthenticated visitors can only view read-only live signal metrics and the RF spectrum/waterfall. Software version, host OS, and CPU architecture are omitted from public endpoints and only displayed after signing in. All receiver configuration, audio monitoring, repeater TX, user management, and audit logs require authentication.</li>
         <li><strong>HTTPS Reverse Proxy &amp; Cloudflare Support:</strong> When exposing the console to the internet, terminate TLS in front of <code>127.0.0.1:8080</code> using Caddy, Nginx, or Cloudflare Tunnel. <code>sdr-voter</code> automatically sets <code>Secure</code> cookies over HTTPS and extracts real client IPs from <code>CF-Connecting-IP</code>, <code>True-Client-IP</code>, <code>X-Real-IP</code>, and <code>X-Forwarded-For</code> when requests arrive through localhost, private LAN/Docker/Tailscale proxies, or Cloudflare edge ranges.</li>
         <li><strong>Automatic Intrusion Protection:</strong> Automatically blocks automated high-rate authentication attempts (&ge;3 attempts in 2s), repeated authentication failures (&ge;5 in 2m), 404 directory enumeration (&ge;8 distinct paths in 60s), excessive request rates (&gt;60 requests in 10s), and vulnerability scanner signatures (<code>/.env</code>, <code>/.git</code>, <code>/wp-admin</code>, <code>sqlmap</code>, <code>nikto</code>, <code>nuclei</code>, etc.) with escalating ban durations (30m &rarr; 2h &rarr; 24h).</li>
-        <li><strong>Audit Log, Retention &amp; Country/ISP Labeling:</strong> Persistent JSONL audit logs track visits, logins, auto-blocks, and exact configuration diffs with configurable max disk retention (<code>Max KB</code> auto-trim), JSONL export, and authenticated log clearing. Connecting IPs in the Audit Log and Auto-Blocked IPs tables are labeled with Country and ISP (instant offline classification for loopback, private LAN, Tailscale/CGNAT, and AMPRNet <code>44/8</code>, plus cached non-blocking lookup for public IPs) and are searchable via the Audit Log filter.</li>
+        <li><strong>SMTP Email Alerts &amp; Scheduled Health Digests:</strong> Configure standard SMTP (<code>STARTTLS</code> port 587, <code>SMTPS</code> port 465, or local relay port 25) in the Admin tab to receive immediate alerts for account creation/deletion/password changes, automated login bursts &amp; IP blocks (with Country and ISP), GPS lock losses &amp; 24-hour repeated anomaly escalations, and voter/SDR/ADC health faults, plus optional scheduled Health &amp; Security Digest reports and one-click test delivery.</li>
+        <li><strong>Audit Log, Retention &amp; Country/ISP Labeling:</strong> Persistent JSONL audit logs track visits, logins, auto-blocks, GPS anomalies, digital RF interference bursts, health faults, and exact configuration diffs with configurable max disk retention (<code>Max KB</code> auto-trim), JSONL export, and authenticated log clearing. Connecting IPs in the Audit Log and Auto-Blocked IPs tables are labeled with Country and ISP (instant offline classification for loopback, private LAN, Tailscale/CGNAT, and AMPRNet <code>44/8</code>, plus cached non-blocking lookup for public IPs) and are searchable via the Audit Log filter.</li>
+      </ul>
+
+      <h3>7. Alert Platform Integrations (Discord, Slack, ntfy, Pushover &amp; Generic Webhooks)</h3>
+      <p style="margin:0 0 8px;color:var(--muted);">In <strong>Tab 3 (Security, Users &amp; Audit)</strong>, you can deliver security, GPS anomaly, digital interference, health fault, and scheduled digest alerts to SMTP Email, a Webhook platform, or both simultaneously:</p>
+      <ul>
+        <li><strong>Discord:</strong> Open your Discord server &rarr; <em>Channel Settings (gear icon)</em> &rarr; <em>Integrations</em> &rarr; <em>Webhooks</em> &rarr; <em>New Webhook</em> &rarr; copy the <strong>Webhook URL</strong> (<code>https://discord.com/api/webhooks/...</code>). Paste it into <em>Webhook URL</em>, leave <em>Platform</em> on <code>Auto-Detect</code> (or pick <code>Discord</code>), check <em>Enable Webhook</em>, click <strong>Save Notification Settings</strong>, and click <strong>Send Test Webhook</strong>. Alerts arrive as color-coded Discord embeds.</li>
+        <li><strong>Slack:</strong> Go to <code>api.slack.com/apps</code> &rarr; <em>Create New App</em> &rarr; <em>From scratch</em> &rarr; enable <em>Incoming Webhooks</em> &rarr; <em>Add New Webhook to Workspace</em> &rarr; select a channel and copy the <strong>Webhook URL</strong> (<code>https://hooks.slack.com/services/...</code>). Paste into <em>Webhook URL</em>, click <strong>Save Notification Settings</strong>, and test with <strong>Send Test Webhook</strong>.</li>
+        <li><strong>ntfy (Mobile / Desktop Push):</strong> Install the <strong>ntfy</strong> app (Android/iOS/Web), subscribe to a hard-to-guess topic name (e.g. <code>https://ntfy.sh/my-repeater-alerts-9f3a</code>) or your self-hosted ntfy URL. Paste the full topic URL into <em>Webhook URL</em>, choose <code>ntfy</code> (or <code>Auto-Detect</code> for <code>ntfy.sh</code>), optionally enter a Bearer Access Token in <em>Auth / App Token</em>, save, and test.</li>
+        <li><strong>Pushover:</strong> Create an application at <code>pushover.net/apps/build</code> to obtain your <strong>API Token</strong>, and note your <strong>User Key</strong> on the Pushover dashboard. Set <em>Platform</em> to <code>Pushover</code>, <em>Webhook URL</em> to <code>https://api.pushover.net/1/messages.json</code>, <em>Auth / App Token</em> to your App API Token, and <em>Pushover User Key</em> to your User Key. Save and test.</li>
+        <li><strong>Generic JSON Webhook (Home Assistant / Node-RED / Custom):</strong> Set <em>Platform</em> to <code>Generic JSON</code>, enter your HTTPS/HTTP endpoint URL, and optionally provide a Bearer token in <em>Auth / App Token</em>. <code>sdr-voter</code> sends an HTTP <code>POST</code> with <code>Content-Type: application/json</code> and payload: <code>{"app":"sdr-voter","host":"...","event":"...","severity":"info|warn|critical","title":"...","message":"...","timestamp":"RFC3339"}</code>.</li>
       </ul>
     </section>
   </div>
@@ -1104,6 +1289,9 @@
     $('fastUnkeyMinDB').value = (cfg.squelch.fast_unkey_min_db != null ? cfg.squelch.fast_unkey_min_db : 16.0);
     $('rssiBewMode').value = cfg.squelch.rssi_bew_mode || 'normal';
     $('rssiCurve').value = cfg.squelch.rssi_curve || 'linear_db';
+    $('digitalGate').checked = !!cfg.squelch.digital_gate;
+    $('digitalGateSensitivity').value = cfg.squelch.digital_gate_sensitivity || 'normal';
+    $('digitalGateAction').value = cfg.squelch.digital_gate_action || 'block';
     $('voterEnabled').checked = !!cfg.voter.enabled;
     $('voterHost').value = cfg.voter.host || '127.0.0.1';
     $('voterPort').value = cfg.voter.port || 1667;
@@ -1120,6 +1308,20 @@
     $('voterGpsLat').value = cfg.voter.gps_lat || '';
     $('voterGpsLon').value = cfg.voter.gps_lon || '';
     $('voterGpsElev').value = cfg.voter.gps_elev || '';
+    const g = cfg.gps || {};
+    $('gpsEnabled').checked = !!g.enabled;
+    setSelectOrInsert($('gpsSerialDevice'), g.serial_device || '', g.serial_device ? `${g.serial_device} — Configured` : 'None / Click to scan...');
+    $('gpsBaudRate').value = String(g.baud_rate || 9600);
+    $('gpsProtocol').value = g.protocol || 'auto';
+    setSelectOrInsert($('gpsPPSDevice'), g.pps_device || '', g.pps_device ? `${g.pps_device} — Configured` : 'None (Serial UTC only)');
+    $('gpsPPSFallback').checked = g.pps_fallback_serial !== false;
+    $('gpsMinSats').value = g.min_satellites || 4;
+    $('gpsMaxHDOP').value = (g.max_hdop != null && g.max_hdop > 0) ? g.max_hdop : 5.0;
+    $('gpsAcquireSec').value = g.lock_acquire_sec || 10;
+    $('gpsHoldoverSec').value = g.holdover_sec || 30;
+    $('gpsTimingOffsetMs').value = (g.timing_offset_ms != null ? g.timing_offset_ms : 0.0);
+    $('gpsAnomalyThresh').value = g.anomaly_24h_threshold || 3;
+    updateGPSVotingHint();
     updateVoterHint();
     const matched = presets.find(p => p.frequency_hz === cfg.sdr.frequency_hz);
     $('presetSelect').value = matched ? matched.id : 'custom';
@@ -1167,6 +1369,9 @@
     const fuMin = parseFloat($('fastUnkeyMinDB').value); cfg.squelch.fast_unkey_min_db = isNaN(fuMin) ? 16.0 : fuMin;
     cfg.squelch.rssi_bew_mode = $('rssiBewMode').value || 'normal';
     cfg.squelch.rssi_curve = $('rssiCurve').value || 'linear_db';
+    cfg.squelch.digital_gate = $('digitalGate').checked;
+    cfg.squelch.digital_gate_sensitivity = $('digitalGateSensitivity').value || 'normal';
+    cfg.squelch.digital_gate_action = $('digitalGateAction').value || 'block';
     cfg.voter.enabled = $('voterEnabled').checked;
     cfg.voter.host = $('voterHost').value.trim();
     cfg.voter.port = parseInt($('voterPort').value, 10) || 1667;
@@ -1181,6 +1386,20 @@
     cfg.voter.gps_lat = $('voterGpsLat').value.trim();
     cfg.voter.gps_lon = $('voterGpsLon').value.trim();
     cfg.voter.gps_elev = $('voterGpsElev').value.trim();
+    cfg.gps = cfg.gps || {};
+    cfg.gps.enabled = $('gpsEnabled').checked;
+    cfg.gps.serial_device = $('gpsSerialDevice').value.trim();
+    cfg.gps.baud_rate = parseInt($('gpsBaudRate').value, 10) || 9600;
+    cfg.gps.protocol = $('gpsProtocol').value || 'auto';
+    cfg.gps.pps_device = $('gpsPPSDevice').value.trim();
+    cfg.gps.pps_fallback_serial = $('gpsPPSFallback').checked;
+    cfg.gps.min_satellites = parseInt($('gpsMinSats').value, 10) || 4;
+    cfg.gps.max_hdop = parseFloat($('gpsMaxHDOP').value) || 5.0;
+    cfg.gps.lock_acquire_sec = parseInt($('gpsAcquireSec').value, 10) || 10;
+    cfg.gps.holdover_sec = parseInt($('gpsHoldoverSec').value, 10) || 30;
+    const offMs = parseFloat($('gpsTimingOffsetMs').value); cfg.gps.timing_offset_ms = isNaN(offMs) ? 0.0 : offMs;
+    cfg.gps.anomaly_24h_threshold = parseInt($('gpsAnomalyThresh').value, 10) || 3;
+    cfg.voter.timing_mode = (!cfg.voter.general_purpose && cfg.gps.enabled) ? 'gps_pps' : 'general_purpose';
     return cfg;
   }
 
@@ -1281,6 +1500,13 @@
       $('txtSql').textContent = t.squelch_open ? (t.tail_muted ? 'SQL OPEN (STE)' : 'SQL OPEN') : 'SQL CLOSED';
       $('pillPL').className = 'pill ' + (t.ctcss_matched ? 'on' : (t.ctcss_detected_hz > 0 ? 'warn' : ''));
       $('txtPL').textContent = t.ctcss_detected_hz > 0 ? `PL ${t.ctcss_detected_hz.toFixed(1)}Hz` : 'PL ---';
+      const pDig = $('pillDigital');
+      if (t.digital_mode_detected) {
+        pDig.className = 'pill ' + (t.digital_gated ? 'err' : 'warn');
+        $('txtDigital').textContent = `${t.digital_mode_type || 'DIGITAL'} ${t.digital_gated ? 'GATED' : 'DETECTED'}`;
+      } else {
+        pDig.className = 'pill warn hidden';
+      }
 
       histRssi.push(t.rssi); histQuiet.push(t.quieting_db);
       if (histRssi.length > MAX_HIST) { histRssi.shift(); histQuiet.shift(); }
@@ -1290,14 +1516,27 @@
       if (t.spectrum_db && t.spectrum_db.length >= WF_BINS) pushWaterfallRow(t.spectrum_db);
     }
 
+    const g = st.gps || {};
+    const pG = $('pillGPS');
+    if (!g.enabled) {
+      pG.className = 'pill hidden';
+    } else {
+      const gs = (g.state || 'acquiring').toLowerCase();
+      pG.className = 'pill ' + (gs === 'locked' ? 'on' : (gs === 'unlocked' ? 'err' : 'warn'));
+      $('txtGPS').textContent = gs === 'locked' ? `GPS LOCK (${g.satellites || 0})` : `GPS ${gs.toUpperCase()}`;
+    }
+
     const v = st.voter || {};
     const pV = $('pillVoter');
     if (!v.enabled) {
       pV.className = 'pill'; $('txtVoter').textContent = 'VOTER OFF'; $('valVoterPublic').textContent = 'Disabled';
     } else if (!st.running) {
       pV.className = 'pill'; $('txtVoter').textContent = 'VOTER STOP'; $('valVoterPublic').textContent = 'Stopped';
+    } else if (v.authenticated && v.voting_gated) {
+      pV.className = 'pill warn'; $('txtVoter').textContent = 'VOTER GPS WAIT'; $('valVoterPublic').textContent = 'Paused (GPS Unlocked)';
     } else if (v.authenticated) {
-      pV.className = 'pill on'; $('txtVoter').textContent = 'VOTER AUTH'; $('valVoterPublic').textContent = `Connected (${v.audio_frames_sent || 0} fr)`;
+      pV.className = 'pill on'; $('txtVoter').textContent = v.voting_mode === 'gps_voting' ? 'VOTER GPS' : 'VOTER AUTH';
+      $('valVoterPublic').textContent = `Connected (${v.audio_frames_sent || 0} fr)`;
     } else {
       pV.className = 'pill ' + (v.last_error ? 'err' : 'warn'); $('txtVoter').textContent = 'VOTER WAIT'; $('valVoterPublic').textContent = 'Handshaking';
     }
@@ -1321,6 +1560,30 @@
     $('valVoterPkts').textContent = `${v.keepalives_sent || 0} / ${v.packets_received || 0}${pingNote}`;
     $('valVoterErr').textContent = v.last_error || 'None';
     $('valVoterErr').style.color = v.last_error ? 'var(--err)' : 'var(--muted)';
+
+    const g = st.gps || {};
+    if (!g.enabled) {
+      $('valGPSState').textContent = 'Disabled';
+      $('valGPSSats').textContent = '--';
+      $('valGPSPPS').textContent = '--';
+      $('valGPSAnom').textContent = '0';
+      $('valGPSCoords').textContent = '';
+    } else {
+      const stLabel = (g.state || 'acquiring').toUpperCase();
+      const extra = g.state === 'acquiring' ? ` (${g.acquire_streak_sec || 0}/${g.acquire_required_sec || 10}s)`
+        : (g.state === 'holdover' ? ` (${(g.holdover_left_sec || 0).toFixed(0)}s left)` : '');
+      $('valGPSState').textContent = `${stLabel}${extra}`;
+      $('valGPSSats').textContent = `${g.satellites || 0} sats · HDOP ${(g.hdop || 0).toFixed(1)}`;
+      $('valGPSPPS').textContent = g.pps_active ? `1PPS OK (${(g.pps_jitter_us || 0).toFixed(0)} µs)`
+        : (g.pps_fallback ? 'Serial Fallback' : (g.pps_device ? 'No 1PPS' : 'Serial Only'));
+      $('valGPSAnom').textContent = `${g.anomalies_24h || 0} (L:${g.lock_losses_24h || 0} H:${g.holdovers_24h || 0})`;
+      const coordParts = [];
+      if (g.voter_lat && g.voter_lon) coordParts.push(`Live Pos: ${g.voter_lat} ${g.voter_lon} (${(g.elev_meters || 0).toFixed(1)}m)`);
+      if (g.active_protocol) coordParts.push(`Proto: ${g.active_protocol.toUpperCase()}`);
+      if (g.last_error) coordParts.push(`Err: ${g.last_error}`);
+      else if (g.last_anomaly) coordParts.push(`Last Anomaly: ${g.last_anomaly}`);
+      $('valGPSCoords').textContent = coordParts.join(' · ');
+    }
 
     recording = !!st.recording;
     $('btnRecord').textContent = recording ? `■ Stop Recording (${st.recorded_secs.toFixed(1)}s)` : '● Record Audio (WAV)';
@@ -1543,7 +1806,7 @@
   async function loadAdminData() {
     if (!auth.authenticated || auth.role !== 'admin') return;
     try {
-      const [uR, bR, aR, nR] = await Promise.all([fetch('/api/admin/users'), fetch('/api/admin/bans'), fetch('/api/admin/audit'), fetch('/api/admin/netinfo')]);
+      const [uR, bR, aR, nR, eR] = await Promise.all([fetch('/api/admin/users'), fetch('/api/admin/bans'), fetch('/api/admin/audit'), fetch('/api/admin/netinfo'), fetch('/api/admin/email')]);
       if (uR.ok) renderUsers((await uR.json()).users || []);
       if (bR.ok) renderBans((await bR.json()).bans || []);
       if (aR.ok) {
@@ -1557,6 +1820,10 @@
         const hdrs = [n.cf_connecting_ip && `CF:${n.cf_connecting_ip}`, n.x_real_ip && `XRI:${n.x_real_ip}`, n.x_forwarded_for && `XFF:${n.x_forwarded_for}`].filter(Boolean).join(' | ');
         const geoTag = [n.country_code && `[${n.country_code}]`, n.isp].filter(Boolean).join(' ');
         $('netInfoLine').textContent = `Client IP: ${n.detected_client_ip}${geoTag ? ' ' + geoTag : ''} (peer: ${n.remote_addr}, proxy=${n.trusted_proxy ? 'yes' : 'no'}${hdrs ? ', ' + hdrs : ''})`;
+      }
+      if (eR.ok) {
+        const ed = await eR.json();
+        populateEmailForm(ed.email || {}, !!ed.has_password, ed.webhook || {}, !!ed.has_webhook_url, !!ed.has_webhook_token, !!ed.has_webhook_user, ed.status || {});
       }
       // If any audit/ban row has a public IP whose async GeoIP lookup is still in flight, do one quiet follow-up refresh.
       const needsGeo = auditCache.some(e => e.ip && !e.isp);
@@ -1651,9 +1918,9 @@
     if (!rows.length) { tb.innerHTML = '<tr><td colspan="5" style="color:var(--muted)">No audit events match.</td></tr>'; return; }
     for (const ev of rows) {
       const tr = document.createElement('tr');
-      const cls = (ev.type === 'ip_blocked' || ev.type === 'vuln_probe' || ev.type === 'login_fail') ? 'b-err'
-        : (ev.type === 'config_changed' || ev.type === 'gain_changed' || ev.type === 'defaults_reset' || ev.type === 'repeater_tx' || ev.type === 'audit_cleared') ? 'b-warn'
-        : (ev.type === 'login_ok' || ev.type === 'user_created') ? 'b-ok' : 'b-info';
+      const cls = (ev.type === 'ip_blocked' || ev.type === 'vuln_probe' || ev.type === 'login_fail' || ev.type === 'gps_anomaly' || ev.type === 'health_fault') ? 'b-err'
+        : (ev.type === 'config_changed' || ev.type === 'gain_changed' || ev.type === 'defaults_reset' || ev.type === 'repeater_tx' || ev.type === 'audit_cleared' || ev.type === 'password_changed' || ev.type === 'user_deleted' || ev.type === 'digital_interference') ? 'b-warn'
+        : (ev.type === 'login_ok' || ev.type === 'user_created' || ev.type === 'gps_locked' || ev.type === 'email_test' || ev.type === 'email_digest' || ev.type === 'webhook_test') ? 'b-ok' : 'b-info';
       const ts = (ev.timestamp || '').replace('T', ' ').slice(0, 19);
       const td1 = document.createElement('td'); td1.textContent = ts;
       const td2 = document.createElement('td'); td2.innerHTML = `<span class="badge ${cls}">${ev.type}</span>`;
@@ -2037,6 +2304,265 @@
   }
   $('deviceIndex').addEventListener('pointerdown', () => scanSDRDevices());
   $('deviceIndex').addEventListener('focus', () => scanSDRDevices());
+
+  function setSelectOrInsert(sel, value, label) {
+    if (![...sel.options].some(o => o.value === value)) {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = label || value;
+      sel.appendChild(opt);
+    }
+    sel.value = value;
+  }
+
+  function updateGPSVotingHint() {
+    const gpsOn = $('gpsEnabled').checked;
+    const gp = $('voterGP').checked;
+    const el = $('gpsVotingHint');
+    if (gpsOn && !gp) {
+      el.textContent = 'Strict RTCM GPS Voting Mode active: audio TX is timestamped via GPS/1PPS and gated on lock/holdover.';
+      el.classList.remove('hidden');
+    } else if (gpsOn && gp) {
+      el.textContent = 'GPS active in General-Purpose mode (live Payload Type 2 coordinates + anomaly monitoring; uncheck General-Purpose above for GPS-disciplined voting).';
+      el.classList.remove('hidden');
+    } else {
+      el.classList.add('hidden');
+    }
+  }
+  $('gpsEnabled').addEventListener('change', updateGPSVotingHint);
+  $('voterGP').addEventListener('change', updateGPSVotingHint);
+
+  let gpsScanBusy = false;
+  async function scanGPSDevices() {
+    if (gpsScanBusy || !auth.authenticated) return;
+    gpsScanBusy = true;
+    const badge = $('gpsScanBadge');
+    const hint = $('gpsDetectHint');
+    const sSel = $('gpsSerialDevice');
+    const pSel = $('gpsPPSDevice');
+    badge.className = 'badge b-info scanning';
+    badge.textContent = '◌ Scanning...';
+    hint.classList.remove('hidden');
+    hint.textContent = 'Scanning local USB/UART serial ports and Linux /dev/pps* devices...';
+    const prevSer = sSel.value || '';
+    const prevPPS = pSel.value || '';
+    const minVisualDelay = new Promise(r => setTimeout(r, 360));
+    try {
+      const [resp] = await Promise.all([fetch('/api/gps/devices'), minVisualDelay]);
+      if (!resp.ok) {
+        badge.className = 'badge b-err';
+        badge.textContent = 'Scan failed';
+        hint.textContent = 'GPS hardware scan failed.';
+        return;
+      }
+      const d = await resp.json();
+      const sDevs = d.serial_devices || [];
+      const pDevs = d.pps_devices || [];
+      const tsStr = new Date().toLocaleTimeString([], { hour12: false });
+
+      sSel.innerHTML = '<option value="">None / Disabled</option>';
+      for (const dev of sDevs) {
+        const opt = document.createElement('option');
+        opt.value = dev.path;
+        opt.textContent = dev.label || dev.path;
+        sSel.appendChild(opt);
+      }
+      if (prevSer) setSelectOrInsert(sSel, prevSer, `${prevSer} — Configured (not detected)`);
+
+      pSel.innerHTML = '<option value="">None (Serial UTC only)</option>';
+      for (const dev of pDevs) {
+        const opt = document.createElement('option');
+        opt.value = dev.path;
+        opt.textContent = dev.label || dev.path;
+        pSel.appendChild(opt);
+      }
+      if (prevPPS) setSelectOrInsert(pSel, prevPPS, `${prevPPS} — Configured (not detected)`);
+
+      if (sDevs.length === 0 && pDevs.length === 0) {
+        badge.className = 'badge b-warn';
+        badge.textContent = `Scanned ${tsStr} · 0 found`;
+        hint.textContent = d.note || 'No serial or PPS devices detected.';
+      } else {
+        badge.className = 'badge b-ok';
+        badge.textContent = `● Scanned ${tsStr} · ${sDevs.length} ser / ${pDevs.length} pps`;
+        hint.textContent = `Live scan at ${tsStr}: ${sDevs.length} serial port(s), ${pDevs.length} PPS device(s).`;
+      }
+    } catch (e) {
+      badge.className = 'badge b-err';
+      badge.textContent = 'Scan error';
+      hint.textContent = 'GPS scan error: ' + String(e);
+    } finally {
+      gpsScanBusy = false;
+    }
+  }
+  $('gpsSerialDevice').addEventListener('pointerdown', () => scanGPSDevices());
+  $('gpsSerialDevice').addEventListener('focus', () => scanGPSDevices());
+  $('gpsPPSDevice').addEventListener('pointerdown', () => scanGPSDevices());
+  $('gpsPPSDevice').addEventListener('focus', () => scanGPSDevices());
+
+  function populateEmailForm(em, hasPass, wh, hasWhURL, hasWhTok, hasWhUser, st) {
+    $('emailEnabled').checked = !!em.enabled;
+    $('emailHost').value = em.smtp_host || '';
+    $('emailPort').value = em.smtp_port || 587;
+    $('emailTLSMode').value = em.tls_mode || 'starttls';
+    $('emailUser').value = em.username || '';
+    $('emailPass').value = '';
+    $('emailPass').placeholder = hasPass ? '(saved — leave blank to keep)' : 'SMTP password';
+    $('emailFrom').value = em.from || '';
+    $('emailTo').value = em.to || '';
+    $('emailSubjectPrefix').value = em.subject_prefix || '[sdr-voter]';
+    $('emailCooldownMin').value = em.cooldown_minutes || 15;
+    $('emailAlertAccounts').checked = em.alert_account_changes !== false;
+    $('emailAlertSecurity').checked = em.alert_security_blocks !== false;
+    $('emailAlertGPS').checked = em.alert_gps_anomalies !== false;
+    $('emailAlertDigital').checked = em.alert_digital_interference !== false;
+    $('emailAlertHealth').checked = em.alert_health_faults !== false;
+    $('emailDigestEnabled').checked = !!em.digest_enabled;
+    $('emailDigestHours').value = em.digest_interval_hours || 24;
+
+    $('webhookEnabled').checked = !!(wh && wh.enabled);
+    $('webhookPlatform').value = (wh && wh.platform) || 'auto';
+    $('webhookURL').value = '';
+    $('webhookURL').placeholder = hasWhURL ? '(saved — leave blank to keep)' : 'https://discord.com/api/webhooks/...';
+    $('webhookToken').value = '';
+    $('webhookToken').placeholder = hasWhTok ? '(saved — leave blank to keep)' : 'optional';
+    $('webhookUserKey').value = '';
+    $('webhookUserKey').placeholder = hasWhUser ? '(saved — leave blank to keep)' : 'optional (Pushover)';
+    renderEmailStatus(st);
+  }
+
+  function readEmailForm() {
+    return {
+      enabled: $('emailEnabled').checked,
+      smtp_host: $('emailHost').value.trim(),
+      smtp_port: parseInt($('emailPort').value, 10) || 587,
+      tls_mode: $('emailTLSMode').value || 'starttls',
+      username: $('emailUser').value.trim(),
+      password: $('emailPass').value,
+      from: $('emailFrom').value.trim(),
+      to: $('emailTo').value.trim(),
+      subject_prefix: $('emailSubjectPrefix').value.trim() || '[sdr-voter]',
+      alert_account_changes: $('emailAlertAccounts').checked,
+      alert_security_blocks: $('emailAlertSecurity').checked,
+      alert_gps_anomalies: $('emailAlertGPS').checked,
+      alert_digital_interference: $('emailAlertDigital').checked,
+      alert_health_faults: $('emailAlertHealth').checked,
+      digest_enabled: $('emailDigestEnabled').checked,
+      digest_interval_hours: parseInt($('emailDigestHours').value, 10) || 24,
+      cooldown_minutes: parseInt($('emailCooldownMin').value, 10) || 15,
+    };
+  }
+
+  function readWebhookForm() {
+    return {
+      enabled: $('webhookEnabled').checked,
+      platform: $('webhookPlatform').value || 'auto',
+      url: $('webhookURL').value.trim(),
+      auth_token: $('webhookToken').value.trim(),
+      user_key: $('webhookUserKey').value.trim(),
+    };
+  }
+
+  function renderEmailStatus(st) {
+    const b = $('emailStatusBadge');
+    const wb = $('webhookStatusBadge');
+    const line = $('emailStatusLine');
+    if (!st || !st.enabled) {
+      b.className = 'badge b-info'; b.textContent = 'SMTP Off';
+    } else if (!st.configured) {
+      b.className = 'badge b-warn'; b.textContent = 'SMTP Incomplete';
+    } else if (st.last_error) {
+      b.className = 'badge b-err'; b.textContent = 'SMTP Error';
+    } else {
+      b.className = 'badge b-ok'; b.textContent = 'SMTP Active';
+    }
+    const wh = (st && st.webhook) || {};
+    const plat = (wh.detected_platform || 'webhook').toUpperCase();
+    if (!wh.enabled) {
+      wb.className = 'badge b-info'; wb.textContent = 'Webhook Off';
+    } else if (!wh.configured) {
+      wb.className = 'badge b-warn'; wb.textContent = 'Webhook Incomplete';
+    } else if (wh.last_error) {
+      wb.className = 'badge b-err'; wb.textContent = `${plat} Error`;
+    } else {
+      wb.className = 'badge b-ok'; wb.textContent = `${plat} Active`;
+    }
+    const parts = [
+      `SMTP ${st ? (st.sent_count || 0) : 0} ok / ${st ? (st.failed_count || 0) : 0} fail`,
+      `Webhook ${wh.sent_count || 0} ok / ${wh.failed_count || 0} fail`,
+    ];
+    if (st && st.next_digest_at) parts.push(`Next Digest: ${st.next_digest_at.replace('T', ' ').slice(0, 19)} UTC`);
+    if (st && st.last_error) parts.push(`SMTP Err: ${st.last_error}`);
+    if (wh.last_error) parts.push(`Webhook Err: ${wh.last_error}`);
+    line.textContent = parts.join(' · ');
+  }
+
+  $('btnSaveEmail').addEventListener('click', async () => {
+    showError('');
+    const resp = await fetch('/api/admin/email', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: readEmailForm(), webhook: readWebhookForm() }),
+    });
+    const d = await resp.json();
+    if (!resp.ok) { showError(d.error || 'Failed to save notification settings'); return; }
+    populateEmailForm(d.email || {}, !!d.has_password, d.webhook || {}, !!d.has_webhook_url, !!d.has_webhook_token, !!d.has_webhook_user, d.status || {});
+    $('emailStatusLine').textContent = 'Saved notification settings · ' + $('emailStatusLine').textContent;
+    loadAdminData();
+  });
+
+  $('btnTestEmail').addEventListener('click', async () => {
+    showError('');
+    $('btnTestEmail').disabled = true;
+    $('emailStatusLine').textContent = 'Sending test email...';
+    try {
+      const resp = await fetch('/api/admin/email/test', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(readEmailForm()),
+      });
+      const d = await resp.json();
+      if (d.status) renderEmailStatus(d.status);
+      if (!resp.ok) { showError(d.error || 'Test email failed'); return; }
+      $('emailStatusLine').textContent = 'Test email sent successfully · ' + $('emailStatusLine').textContent;
+      loadAdminData();
+    } finally {
+      $('btnTestEmail').disabled = false;
+    }
+  });
+
+  $('btnTestWebhook').addEventListener('click', async () => {
+    showError('');
+    $('btnTestWebhook').disabled = true;
+    $('emailStatusLine').textContent = 'Sending test webhook...';
+    try {
+      const resp = await fetch('/api/admin/webhook/test', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(readWebhookForm()),
+      });
+      const d = await resp.json();
+      if (d.status) renderEmailStatus(d.status);
+      if (!resp.ok) { showError(d.error || 'Test webhook failed'); return; }
+      $('emailStatusLine').textContent = `Test ${(d.platform || 'webhook').toUpperCase()} alert sent · ` + $('emailStatusLine').textContent;
+      loadAdminData();
+    } finally {
+      $('btnTestWebhook').disabled = false;
+    }
+  });
+
+  $('btnDigestNow').addEventListener('click', async () => {
+    showError('');
+    $('btnDigestNow').disabled = true;
+    $('emailStatusLine').textContent = 'Sending health digest...';
+    try {
+      const resp = await fetch('/api/admin/email/digest', { method: 'POST' });
+      const d = await resp.json();
+      if (d.status) renderEmailStatus(d.status);
+      if (!resp.ok) { showError(d.error || 'Health digest failed'); return; }
+      $('emailStatusLine').textContent = 'Health digest sent · ' + $('emailStatusLine').textContent;
+      loadAdminData();
+    } finally {
+      $('btnDigestNow').disabled = false;
+    }
+  });
 
   // Spectrum vs Waterfall vertical split (draggable handle + Layout dropdown)
   function applySpecSplit(pct, save) {

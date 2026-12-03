@@ -35,6 +35,8 @@ const (
 // Status describes live chan_voter UDP client telemetry for CLI/Web UI/diagnostics.
 type Status struct {
 	Enabled         bool      `json:"enabled"`
+	VotingMode      string    `json:"voting_mode,omitempty"` // "general_purpose" or "gps_voting"
+	VotingGated     bool      `json:"voting_gated,omitempty"`
 	RemoteAddr      string    `json:"remote_addr"`
 	UsingAltHost    bool      `json:"using_alt_host,omitempty"`
 	Authenticated   bool      `json:"authenticated"`
@@ -67,6 +69,7 @@ type UDPClient struct {
 	isIPv6    bool
 	conn      *net.UDPConn
 	clock     timing.Provider
+	gpsProv   timing.GPSProvider
 	dscp      int
 	hasAlt    bool
 	primHost  string
@@ -208,6 +211,9 @@ func NewUDPClient(cfg config.VoterConfig, clock timing.Provider) (*UDPClient, er
 		txCh:            make(chan Frame, txQueueCapacity),
 		stopCh:          make(chan struct{}),
 	}
+	if gp, ok := clock.(timing.GPSProvider); ok {
+		c.gpsProv = gp
+	}
 	c.SetTxBufferSamples(cfg.TxBufferSamples)
 
 	c.wg.Add(3)
@@ -230,6 +236,14 @@ func (c *UDPClient) SetTxBufferSamples(samples int) {
 	}
 	c.txBufferSamples.Store(int64(samples))
 	c.txQueuePeak.Store(0)
+}
+
+// SetGPSProvider attaches a live hardware GPS provider for Payload Type 2 coordinates
+// and strict RTCM lock-state gating.
+func (c *UDPClient) SetGPSProvider(gp timing.GPSProvider) {
+	c.mu.Lock()
+	c.gpsProv = gp
+	c.mu.Unlock()
 }
 
 // SetHostFlagsCallback registers a callback invoked whenever connection state or host option
@@ -322,22 +336,41 @@ func (c *UDPClient) sendAuthPacket(digest uint32) error {
 }
 
 // sendKeepalivePacket transmits a VOTER Protocol Payload Type 2 keep-alive packet
-// (24 bytes empty in General-Purpose mode, or 50 bytes with optional static GPS lat/lon/elev).
+// (24 bytes empty, or 50 bytes with live hardware GPS or static lat/lon/elev).
 func (c *UDPClient) sendKeepalivePacket(digest uint32) error {
 	c.mu.RLock()
 	ch := c.clientChallenge
+	gp := c.gpsProv
 	c.mu.RUnlock()
 
-	now := time.Now().UTC()
-	ts := timing.Timestamp{
-		Secs:      uint32(now.Unix()),
-		FracOrSeq: 0,
+	var ts timing.Timestamp
+	if !c.cfg.GeneralPurpose && gp != nil {
+		if gp.IsVotingAllowed() {
+			ts = gp.NextFrameTimestamp()
+		} else {
+			// Strict RTCM contract: vtime_sec=0 signals GPS unlocked to chan_voter.
+			ts = timing.Timestamp{Secs: 0, FracOrSeq: 0}
+		}
+	} else {
+		now := time.Now().UTC()
+		ts = timing.Timestamp{
+			Secs:      uint32(now.Unix()),
+			FracOrSeq: 0,
+		}
 	}
 
 	var pkt [gpsPacketSize]byte
 	c.writeHeader(pkt[:], ts, ch, digest, PayloadGPSInfo)
 	payload := pkt[:HeaderSize]
-	if c.hasStatic {
+	if gp != nil {
+		if lat, lon, elev, ok := gp.Coordinates(); ok {
+			copyNullTerm(pkt[HeaderSize:HeaderSize+GPSLatBytes], lat)
+			copyNullTerm(pkt[HeaderSize+GPSLatBytes:HeaderSize+GPSLatBytes+GPSLonBytes], lon)
+			copyNullTerm(pkt[HeaderSize+GPSLatBytes+GPSLonBytes:gpsPacketSize], elev)
+			payload = pkt[:gpsPacketSize]
+		}
+	}
+	if len(payload) == HeaderSize && c.hasStatic {
 		copyNullTerm(pkt[HeaderSize:HeaderSize+GPSLatBytes], c.gpsLat)
 		copyNullTerm(pkt[HeaderSize+GPSLatBytes:HeaderSize+GPSLatBytes+GPSLonBytes], c.gpsLon)
 		copyNullTerm(pkt[HeaderSize+GPSLatBytes+GPSLonBytes:gpsPacketSize], c.gpsElev)
@@ -825,10 +858,20 @@ func (c *UDPClient) keepaliveLoop() {
 
 func (c *UDPClient) Status() Status {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
+	gp := c.gpsProv
 	bufSamples := int(c.txBufferSamples.Load())
-	return Status{
+	vMode := "general_purpose"
+	votingGated := false
+	if !c.cfg.GeneralPurpose {
+		vMode = "gps_voting"
+		if gp == nil || !gp.IsVotingAllowed() {
+			votingGated = true
+		}
+	}
+	st := Status{
 		Enabled:         true,
+		VotingMode:      vMode,
+		VotingGated:     votingGated,
 		RemoteAddr:      c.remoteAddr,
 		UsingAltHost:    c.usingAlt,
 		Authenticated:   c.authenticated,
@@ -848,6 +891,8 @@ func (c *UDPClient) Status() Status {
 		LastTX:          c.lastTX,
 		LastError:       c.lastErr,
 	}
+	c.mu.RUnlock()
+	return st
 }
 
 func (c *UDPClient) Close() error {

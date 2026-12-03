@@ -17,7 +17,7 @@ type Timestamp struct {
 }
 
 // Provider abstracts timing discipline so Phase 1 general-purpose timing can
-// later be swapped for NTP (chrony) or GPS+1PPS (/dev/pps0 / gpsd).
+// be swapped for GPS+1PPS (/dev/pps0 + serial NMEA/UBX/TSIP) or NTP.
 type Provider interface {
 	// TickFrame advances the 20 ms frame clock once per DSP frame regardless of
 	// whether audio is transmitted (required by VOTER Protocol v1.0 General-Purpose mode).
@@ -27,6 +27,14 @@ type Provider interface {
 	// Reset resets the General-Purpose sequence counter to 0 upon session (re-)authentication.
 	Reset()
 	Mode() string
+}
+
+// GPSProvider is optionally implemented by GPS-disciplined timing providers so chan_voter
+// can enforce strict RTCM lock gating and populate live Payload Type 2 site coordinates.
+type GPSProvider interface {
+	Provider
+	IsVotingAllowed() bool
+	Coordinates() (lat, lon, elev string, ok bool)
 }
 
 // GeneralPurposeClock implements chan_voter non-GPS General-Purpose mode (bit 0x0020).

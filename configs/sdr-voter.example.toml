@@ -88,6 +88,12 @@ fast_unkey_min_db = 16.0
 rssi_bew_mode = "normal"
 # RSSI mapping curve: "linear_db" or "rtcm_compat" (piecewise linear+log for mixed RTCM voting)
 rssi_curve = "linear_db"
+# Experimental zero-latency digital-mode interference gate (rejects/logs DMR, 4FSK, P25, YSF, D-STAR falsing analog squelch)
+digital_gate = false
+# Sensitivity: "low", "normal", or "high"
+digital_gate_sensitivity = "normal"
+# Action when digital interference is identified: "block" (gate squelch & log) or "log_only" (monitor & audit without blocking)
+digital_gate_action = "block"
 
 [audio]
 # Local audio sink: "null", "wav", or "raw" (8 kHz signed 16-bit LE mono PCM)
@@ -119,6 +125,58 @@ tx_buffer_samples = 0
 gps_lat = ""
 gps_lon = ""
 gps_elev = ""
+
+[gps]
+# Hardware GPS receiver (USB/UART serial) + optional 1PPS (/dev/pps0 via pps-gpio or serial DCD)
+enabled = false
+serial_device = ""
+baud_rate = 9600
+# Protocol: "auto" (NMEA 0183 + u-blox UBX + Trimble TSIP), "nmea", "ubx", or "tsip"
+protocol = "auto"
+# Linux kernel PPS device (e.g. "/dev/pps0" for Raspberry Pi pps-gpio or serial DCD); empty = serial-only
+pps_device = ""
+# Safety fallback to serial UTC timing if 1PPS temporarily drops (logged as a GPS anomaly)
+pps_fallback_serial = true
+# Hardware voter (RTCM) signal lock criteria
+min_satellites = 4
+max_hdop = 5.0
+lock_acquire_sec = 10
+holdover_sec = 30
+# SDR USB/DSP timestamp alignment offset (ms) relative to 1PPS for multi-site voting
+timing_offset_ms = 0.0
+# Rolling 24-hour GPS anomaly count threshold that triggers audit & email escalation
+anomaly_24h_threshold = 3
+
+[email]
+# SMTP email alerts & scheduled health reports
+enabled = false
+smtp_host = ""
+smtp_port = 587
+# TLS mode: "starttls" (port 587), "smtps" (port 465), or "none" (local relay port 25)
+tls_mode = "starttls"
+username = ""
+password = ""
+from = ""
+to = ""
+subject_prefix = "[sdr-voter]"
+alert_account_changes = true
+alert_security_blocks = true
+alert_gps_anomalies = true
+alert_health_faults = true
+alert_digital_interference = true
+digest_enabled = false
+digest_interval_hours = 24
+cooldown_minutes = 15
+
+[webhook]
+# Chat & push alert integrations: "auto", "discord", "slack", "ntfy", "pushover", or "generic"
+enabled = false
+platform = "auto"
+url = ""
+# Optional Bearer token (ntfy/generic) or App API Token (Pushover)
+auth_token = ""
+# Optional User Key (Pushover)
+user_key = ""
 
 [telemetry]
 # Live CLI telemetry update interval in milliseconds

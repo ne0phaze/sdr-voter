@@ -84,8 +84,9 @@ type Pipeline struct {
 	outPeakHoldHz   float64
 	resetOutPeak    atomic.Bool
 
-	ctcss   *CTCSSDetector
-	squelch *Squelch
+	ctcss       *CTCSSDetector
+	squelch     *Squelch
+	digitalGate *DigitalGate
 
 	// Squelch-Tail Eliminator (STE) audio delay ring
 	steRing    [steDelayFrames]delayedAudioFrame
@@ -176,12 +177,13 @@ func NewPipeline(iqRateHz int, dspCfg config.DSPConfig, sqCfg config.SquelchConf
 			dspCfg.AGCMaxCutDB,
 			float64(AudioRateHz),
 		),
-		ctcss:    NewCTCSSDetector(sqCfg.CTCSSHz, sqCfg.CTCSSToleranceHz, sqCfg.CTCSSMinSNRDB),
-		squelch:  NewSquelch(sqCfg),
-		iq48k:    make([]complex64, IntermediateFrame),
-		disc48k:  make([]float32, IntermediateFrame),
-		audio8k:  make([]float32, AudioFrameSamples),
-		spectrum: NewSpectrumAnalyzer(),
+		ctcss:       NewCTCSSDetector(sqCfg.CTCSSHz, sqCfg.CTCSSToleranceHz, sqCfg.CTCSSMinSNRDB),
+		squelch:     NewSquelch(sqCfg),
+		digitalGate: NewDigitalGate(sqCfg.DigitalGate, sqCfg.DigitalGateSensitivity, sqCfg.DigitalGateAction, dspCfg.MaxDeviationHz, sqCfg.Mode == "ctcss"),
+		iq48k:       make([]complex64, IntermediateFrame),
+		disc48k:     make([]float32, IntermediateFrame),
+		audio8k:     make([]float32, AudioFrameSamples),
+		spectrum:    NewSpectrumAnalyzer(),
 	}
 	initGain := dspCfg.AudioGain
 	if initGain <= 0 {
@@ -437,6 +439,18 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 		VoiceRMS:      voiceBandRMS,
 		CTCSS:         res.CTCSS,
 	})
+	if p.digitalGate != nil && p.digitalGate.Enabled() {
+		dg := p.digitalGate.Analyze(p.iq48k[:n48], p.disc48k[:n48], res.Squelch.CarrierPresent, res.Squelch.RawQuietingDB, res.CTCSS)
+		res.Squelch.DigitalModeDetected = dg.Detected
+		res.Squelch.DigitalModeType = dg.Mode
+		res.Squelch.DigitalConfidence = dg.Confidence
+		if dg.Gated {
+			res.Squelch.DigitalGated = true
+			res.Squelch.SquelchOpen = false
+			res.Squelch.RawClean = false
+			res.Squelch.RSSI = 0
+		}
+	}
 	curFrame.clean = res.Squelch.RawClean
 
 	// 7. Squelch-Tail Eliminator (STE): delay audio by 80 ms (4 frames) so instantaneous

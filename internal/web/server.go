@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,6 +18,8 @@ import (
 
 	"github.com/ne0phaze/sdr-voter/internal/config"
 	"github.com/ne0phaze/sdr-voter/internal/engine"
+	"github.com/ne0phaze/sdr-voter/internal/gps"
+	"github.com/ne0phaze/sdr-voter/internal/notify"
 	"github.com/ne0phaze/sdr-voter/internal/sdr"
 	"github.com/ne0phaze/sdr-voter/internal/telemetry"
 )
@@ -27,13 +30,15 @@ var staticFS embed.FS
 // Server exposes the responsive Web GUI, unprotected public signal+waterfall monitor,
 // password-protected operator/admin console, user accounts, scanner auto-ban, and audit log.
 type Server struct {
-	engine      *engine.Engine
-	listen      string
-	saveCfgPath string
-	sec         *SecurityManager
-	presetStore *PresetStore
-	httpSrv     *http.Server
-	listener    net.Listener
+	engine       *engine.Engine
+	listen       string
+	saveCfgPath  string
+	sec          *SecurityManager
+	alerts       *notify.AlertManager
+	digestCancel context.CancelFunc
+	presetStore  *PresetStore
+	httpSrv      *http.Server
+	listener     net.Listener
 }
 
 // SetConfigSavePath enables automatic persistence of sdr-voter.toml and custom presets
@@ -56,6 +61,11 @@ func (s *Server) EnableSecurity(dataDir string) error {
 	if s.presetStore == nil {
 		s.presetStore = NewPresetStore(dataDir)
 	}
+	sm.SetAuditAlertCallback(func(ev AuditEvent) {
+		if s.alerts != nil {
+			s.alerts.NotifySecurityBlock(ev.Type, ev.IP, ev.CountryCode, ev.Country, ev.ISP, ev.Details, ev.Path, ev.UserAgent)
+		}
+	})
 	return nil
 }
 
@@ -71,8 +81,54 @@ func NewServer(eng *engine.Engine, listenAddr string) *Server {
 	s := &Server{
 		engine:      eng,
 		listen:      listenAddr,
+		alerts:      notify.NewAlertManager(eng.Config().Email, eng.Config().Webhook),
 		presetStore: NewPresetStore(""),
 	}
+	eng.SetGPSAnomalyCallback(func(ev gps.AnomalyEvent) {
+		if s.sec != nil {
+			evType := "gps_anomaly"
+			if ev.Kind == "lock_restored" {
+				evType = "gps_locked"
+			}
+			s.sec.LogAudit(AuditEvent{
+				Timestamp: ev.Timestamp,
+				Type:      evType,
+				User:      "system",
+				Details:   fmt.Sprintf("[%s] %s (24h anomalies: %d, losses: %d, holdovers: %d)", ev.Kind, ev.Details, ev.Anomalies24h, ev.LockLosses24h, ev.Holdovers24h),
+			})
+		}
+		if s.alerts != nil {
+			s.alerts.NotifyGPSAnomaly(ev.Kind, ev.Severity, ev.Details, ev.Anomalies24h, ev.LockLosses24h, ev.Holdovers24h)
+		}
+	})
+	eng.SetHealthEventCallback(func(kind, severity, details string) {
+		if s.sec != nil {
+			s.sec.LogAudit(AuditEvent{
+				Type:    "health_fault",
+				User:    "system",
+				Details: fmt.Sprintf("[%s/%s] %s", kind, severity, details),
+			})
+		}
+		if s.alerts != nil {
+			s.alerts.NotifyHealthFault(kind, severity, details)
+		}
+	})
+	eng.SetDigitalInterferenceCallback(func(ev engine.DigitalInterferenceEvent) {
+		if s.sec != nil {
+			s.sec.LogAudit(AuditEvent{
+				Timestamp: ev.Timestamp,
+				Type:      "digital_interference",
+				User:      "system",
+				Details:   ev.Details,
+			})
+		}
+		if s.alerts != nil {
+			s.alerts.NotifyDigitalInterference(ev.Mode, ev.FrequencyHz, ev.Gated, ev.Confidence, ev.CarrierDBFS, ev.QuietingDB, ev.Details)
+		}
+	})
+	digestCtx, digestCancel := context.WithCancel(context.Background())
+	s.digestCancel = digestCancel
+	s.alerts.StartDigestLoop(digestCtx, s.buildDigestReport)
 	mux := http.NewServeMux()
 	// Public read-only endpoints (signal stats + SDR waterfall + auth handshake)
 	mux.HandleFunc("/", s.handleIndex)
@@ -110,10 +166,11 @@ func NewServer(eng *engine.Engine, listenAddr string) *Server {
 	mux.HandleFunc("/api/audio-gain", s.requireAuth(s.handleLiveAudioGain))
 	mux.HandleFunc("/api/voter-buffer", s.requireAuth(s.handleLiveVoterBuffer))
 	mux.HandleFunc("/api/sdr/devices", s.requireAuth(s.handleSDRDevices))
+	mux.HandleFunc("/api/gps/devices", s.requireAuth(s.handleGPSDevices))
 	mux.HandleFunc("/api/rf/calibrate", s.requireAuth(s.handleRFCalibrate))
 	mux.HandleFunc("/api/rf/calibrate-live", s.requireAuth(s.handleRFCalibrateLive))
 
-	// Admin-only security, user management & audit log endpoints
+	// Admin-only security, user management, email alerts & audit log endpoints
 	mux.HandleFunc("/api/admin/users", s.requireAdmin(s.handleAdminUsers))
 	mux.HandleFunc("/api/admin/users/password", s.requireAdmin(s.handleAdminUserPassword))
 	mux.HandleFunc("/api/admin/audit", s.requireAdmin(s.handleAdminAudit))
@@ -123,6 +180,10 @@ func NewServer(eng *engine.Engine, listenAddr string) *Server {
 	mux.HandleFunc("/api/admin/bans", s.requireAdmin(s.handleAdminBans))
 	mux.HandleFunc("/api/admin/bans/unblock", s.requireAdmin(s.handleAdminUnblock))
 	mux.HandleFunc("/api/admin/netinfo", s.requireAdmin(s.handleAdminNetInfo))
+	mux.HandleFunc("/api/admin/email", s.requireAdmin(s.handleAdminEmail))
+	mux.HandleFunc("/api/admin/email/test", s.requireAdmin(s.handleAdminEmailTest))
+	mux.HandleFunc("/api/admin/email/digest", s.requireAdmin(s.handleAdminEmailDigest))
+	mux.HandleFunc("/api/admin/webhook/test", s.requireAdmin(s.handleAdminWebhookTest))
 
 	s.httpSrv = &http.Server{
 		Handler:           s.securityMiddleware(mux),
@@ -158,6 +219,12 @@ func (s *Server) BoundAddr() string {
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.digestCancel != nil {
+		s.digestCancel()
+	}
+	if s.alerts != nil {
+		s.alerts.Close()
+	}
 	return s.httpSrv.Shutdown(ctx)
 }
 
@@ -277,7 +344,15 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 type PublicVoterSummary struct {
 	Enabled         bool   `json:"enabled"`
 	Authenticated   bool   `json:"authenticated"`
+	VotingMode      string `json:"voting_mode,omitempty"`
+	VotingGated     bool   `json:"voting_gated,omitempty"`
 	AudioFramesSent uint64 `json:"audio_frames_sent"`
+}
+
+type PublicGPSSummary struct {
+	Enabled    bool   `json:"enabled"`
+	State      string `json:"state"`
+	Satellites int    `json:"satellites"`
 }
 
 type PublicState struct {
@@ -286,6 +361,7 @@ type PublicState struct {
 	CTCSSHz      float64            `json:"ctcss_hz"`
 	SquelchMode  string             `json:"squelch_mode"`
 	Voter        PublicVoterSummary `json:"voter"`
+	GPS          PublicGPSSummary   `json:"gps"`
 	Latest       telemetry.Snapshot `json:"latest"`
 	HasTelemetry bool               `json:"has_telemetry"`
 }
@@ -301,7 +377,14 @@ func (s *Server) buildPublicState() PublicState {
 		Voter: PublicVoterSummary{
 			Enabled:         st.Voter.Enabled,
 			Authenticated:   st.Voter.Authenticated,
+			VotingMode:      st.Voter.VotingMode,
+			VotingGated:     st.Voter.VotingGated,
 			AudioFramesSent: st.Voter.AudioFramesSent,
+		},
+		GPS: PublicGPSSummary{
+			Enabled:    st.GPS.Enabled,
+			State:      st.GPS.State,
+			Satellites: st.GPS.Satellites,
 		},
 		Latest:       st.Latest,
 		HasTelemetry: st.HasTelemetry,
@@ -429,9 +512,10 @@ func (s *Server) handleAuthBootstrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.sec.LogAudit(AuditEvent{
-		Type: "user_created", IP: ip, User: u.Username, Method: r.Method, Path: r.URL.Path,
+		Type: "user_created", IP: ip, CountryCode: ClientCountryHint(r), User: u.Username, Method: r.Method, Path: r.URL.Path,
 		UserAgent: r.UserAgent(), Details: fmt.Sprintf("Created initial admin account %q", u.Username),
 	})
+	s.notifyAccountOp(r, "created (bootstrap)", "bootstrap", u.Username, u.Role)
 	sess, err := s.sec.Authenticate(ip, r.UserAgent(), req.Username, req.Password)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -535,14 +619,17 @@ func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.audit(r, "user_created", fmt.Sprintf("Created user %q (role=%s)", u.Username, u.Role))
+		s.notifyAccountOp(r, "created", actor, u.Username, u.Role)
 		writeJSON(w, http.StatusOK, map[string]any{"user": u, "users": s.sec.ListUsers()})
 	case http.MethodDelete:
 		username := r.URL.Query().Get("username")
+		actor, _, _ := s.currentActor(r)
 		if err := s.sec.DeleteUser(username); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		s.audit(r, "user_deleted", fmt.Sprintf("Deleted user %q", username))
+		s.notifyAccountOp(r, "deleted", actor, username, "-")
 		writeJSON(w, http.StatusOK, map[string]any{"users": s.sec.ListUsers()})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -570,7 +657,9 @@ func (s *Server) handleAdminUserPassword(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	actor, _, _ := s.currentActor(r)
 	s.audit(r, "password_changed", fmt.Sprintf("Updated password for user %q", req.Username))
+	s.notifyAccountOp(r, "password changed", actor, req.Username, "-")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -762,8 +851,16 @@ type stateResponse struct {
 	ConfigPath string               `json:"config_path,omitempty"`
 }
 
+func (s *Server) safeClientConfig(cfg config.Config) config.Config {
+	cfg.Email.Password = ""
+	cfg.Webhook.URL = ""
+	cfg.Webhook.AuthToken = ""
+	cfg.Webhook.UserKey = ""
+	return cfg
+}
+
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
-	cfg := s.engine.Config()
+	cfg := s.safeClientConfig(s.engine.Config())
 	writeJSON(w, http.StatusOK, stateResponse{
 		State:      s.engine.State(),
 		Config:     cfg,
@@ -787,6 +884,9 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 	cfg := oldCfg
 	if req.Config != nil {
 		cfg = *req.Config
+		// Preserve Admin SMTP Email & Webhook settings when starting receiver from Tab 2.
+		cfg.Email = oldCfg.Email
+		cfg.Webhook = oldCfg.Webhook
 	}
 	if err := s.engine.Start(cfg); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -799,7 +899,7 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "config_changed", fmt.Sprintf("Applied & started receiver (%s)", diff))
 	writeJSON(w, http.StatusOK, stateResponse{
 		State:      s.engine.State(),
-		Config:     s.engine.Config(),
+		Config:     s.safeClientConfig(s.engine.Config()),
 		ConfigPath: s.saveCfgPath,
 	})
 }
@@ -1061,15 +1161,31 @@ func (s *Server) handleConfigImport(w http.ResponseWriter, r *http.Request) {
 	if parsed.Voter.HostPassword == "" && cur.Voter.HostPassword != "" && parsed.Voter.Host == cur.Voter.Host {
 		parsed.Voter.HostPassword = cur.Voter.HostPassword
 	}
+	if parsed.Email.Password == "" && cur.Email.Password != "" && parsed.Email.SMTPHost == cur.Email.SMTPHost {
+		parsed.Email.Password = cur.Email.Password
+	}
+	if parsed.Webhook.URL == "" && cur.Webhook.URL != "" {
+		parsed.Webhook.URL = cur.Webhook.URL
+	}
+	if parsed.Webhook.AuthToken == "" && cur.Webhook.AuthToken != "" {
+		parsed.Webhook.AuthToken = cur.Webhook.AuthToken
+	}
+	if parsed.Webhook.UserKey == "" && cur.Webhook.UserKey != "" {
+		parsed.Webhook.UserKey = cur.Webhook.UserKey
+	}
 
 	s.engine.SetConfig(parsed)
+	if s.alerts != nil {
+		s.alerts.UpdateConfig(parsed.Email)
+		s.alerts.UpdateWebhookConfig(parsed.Webhook)
+	}
 	if s.saveCfgPath != "" {
 		_ = config.SaveFile(s.saveCfgPath, parsed, true)
 	}
 	s.audit(r, "config_changed", fmt.Sprintf("Imported TOML config (%s)", DiffConfigs(cur, parsed)))
 	writeJSON(w, http.StatusOK, stateResponse{
 		State:      s.engine.State(),
-		Config:     parsed,
+		Config:     s.safeClientConfig(parsed),
 		ConfigPath: s.saveCfgPath,
 	})
 }
@@ -1197,6 +1313,269 @@ func (s *Server) handleSDRDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	res := sdr.DetectLocalRTLSDRs(r.Context(), s.engine.State().Running)
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGPSDevices(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, http.StatusOK, gps.DetectDevices())
+}
+
+func (s *Server) notifyAccountOp(r *http.Request, action, actor, targetUser, role string) {
+	if s.alerts == nil {
+		return
+	}
+	ip := ClientIP(r)
+	cc := ClientCountryHint(r)
+	isp := ""
+	if s.sec != nil && s.sec.geo != nil {
+		info := s.sec.geo.ResolveAsync(ip, cc, s.sec.backfillGeo)
+		if info.CountryCode != "" {
+			cc = info.CountryCode
+		}
+		isp = info.ISP
+	}
+	s.alerts.NotifyAccountChange(action, actor, targetUser, role, ip, cc, isp)
+}
+
+func (s *Server) buildDigestReport() notify.DigestReport {
+	st := s.engine.State()
+	cfg := s.engine.Config()
+	host, _ := os.Hostname()
+	rep := notify.DigestReport{
+		GeneratedAt:     time.Now().UTC(),
+		Hostname:        host,
+		Version:         st.Version,
+		Running:         st.Running,
+		SourceName:      st.SourceName,
+		FrequencyHz:     cfg.SDR.FrequencyHz,
+		StartedAt:       st.StartedAt,
+		FramesProcessed: st.Latest.FramesProcessed,
+		ADCClipPct:      st.Latest.ADCClipPercent,
+		VoterEnabled:    st.Voter.Enabled,
+		VoterAuth:       st.Voter.Authenticated,
+		VoterMode:       st.Voter.VotingMode,
+		VoterRemote:     st.Voter.RemoteAddr,
+		VoterUsingAlt:   st.Voter.UsingAltHost,
+		VoterFramesSent: st.Voter.AudioFramesSent,
+		VoterLastErr:    st.Voter.LastError,
+		GPSEnabled:      st.GPS.Enabled,
+		GPSState:        st.GPS.State,
+		GPSSatellites:   st.GPS.Satellites,
+		GPSHDOP:         st.GPS.HDOP,
+		GPSPPSActive:    st.GPS.PPSActive,
+		GPSPPSJitterUs:  st.GPS.PPSJitterUs,
+		GPSAnomalies24h: st.GPS.Anomalies24h,
+		GPSLosses24h:    st.GPS.LockLosses24h,
+		GPSHoldovers24h: st.GPS.Holdovers24h,
+		GPSLastAnomaly:  st.GPS.LastAnomaly,
+	}
+	if s.sec != nil {
+		rep.ActiveBans = len(s.sec.ListBans())
+		cutoff := time.Now().UTC().Add(-24 * time.Hour)
+		events := s.sec.AuditEvents(maxAuditEntries)
+		for _, ev := range events {
+			if ev.Timestamp.Before(cutoff) {
+				continue
+			}
+			switch ev.Type {
+			case "login_ok":
+				rep.Logins24h++
+			case "login_fail":
+				rep.FailedLogins24h++
+			case "ip_blocked", "vuln_probe":
+				rep.Blocks24h++
+				if len(rep.TopBlockedNotes) < 8 {
+					geo := ""
+					if ev.CountryCode != "" {
+						geo = " [" + ev.CountryCode
+						if ev.ISP != "" {
+							geo += " " + ev.ISP
+						}
+						geo += "]"
+					}
+					rep.TopBlockedNotes = append(rep.TopBlockedNotes, fmt.Sprintf("%s%s — %s (%s)", ev.IP, geo, ev.Type, ev.Details))
+				}
+			case "user_created", "user_deleted", "password_changed":
+				rep.AccountOps24h++
+			case "config_changed":
+				rep.ConfigDiffs24h++
+			}
+		}
+	}
+	return rep
+}
+
+func (s *Server) handleAdminEmail(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		full := s.engine.Config()
+		em := full.Email
+		wh := full.Webhook
+		hasPass := em.Password != ""
+		hasWhURL := wh.URL != ""
+		hasWhTok := wh.AuthToken != ""
+		hasWhUser := wh.UserKey != ""
+		em.Password = ""
+		wh.URL = ""
+		wh.AuthToken = ""
+		wh.UserKey = ""
+		writeJSON(w, http.StatusOK, map[string]any{
+			"email":             em,
+			"has_password":      hasPass,
+			"webhook":           wh,
+			"has_webhook_url":   hasWhURL,
+			"has_webhook_token": hasWhTok,
+			"has_webhook_user":  hasWhUser,
+			"status":            s.alerts.Status(),
+		})
+	case http.MethodPost:
+		// Support either unified {"email":..., "webhook":...} or direct EmailConfig JSON.
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 64*1024))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+			return
+		}
+		var wrapper struct {
+			Email   *config.EmailConfig   `json:"email"`
+			Webhook *config.WebhookConfig `json:"webhook"`
+		}
+		oldCfg := s.engine.Config()
+		newCfg := oldCfg
+		if err := json.Unmarshal(raw, &wrapper); err == nil && (wrapper.Email != nil || wrapper.Webhook != nil) {
+			if wrapper.Email != nil {
+				em := *wrapper.Email
+				if em.Password == "" && oldCfg.Email.Password != "" {
+					em.Password = oldCfg.Email.Password
+				}
+				newCfg.Email = em
+			}
+			if wrapper.Webhook != nil {
+				wh := *wrapper.Webhook
+				if wh.URL == "" && oldCfg.Webhook.URL != "" {
+					wh.URL = oldCfg.Webhook.URL
+				}
+				if wh.AuthToken == "" && oldCfg.Webhook.AuthToken != "" {
+					wh.AuthToken = oldCfg.Webhook.AuthToken
+				}
+				if wh.UserKey == "" && oldCfg.Webhook.UserKey != "" {
+					wh.UserKey = oldCfg.Webhook.UserKey
+				}
+				newCfg.Webhook = wh
+			}
+		} else {
+			var em config.EmailConfig
+			if err := json.Unmarshal(raw, &em); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+				return
+			}
+			if em.Password == "" && oldCfg.Email.Password != "" {
+				em.Password = oldCfg.Email.Password
+			}
+			newCfg.Email = em
+		}
+		if err := newCfg.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		s.engine.SetConfig(newCfg)
+		if s.alerts != nil {
+			s.alerts.UpdateConfig(newCfg.Email)
+			s.alerts.UpdateWebhookConfig(newCfg.Webhook)
+		}
+		if s.saveCfgPath != "" {
+			_ = config.SaveFile(s.saveCfgPath, newCfg, true)
+		}
+		s.audit(r, "config_changed", fmt.Sprintf("Updated notification settings (%s)", DiffConfigs(oldCfg, newCfg)))
+		safeEm := newCfg.Email
+		safeWh := newCfg.Webhook
+		hasPass := safeEm.Password != ""
+		hasWhURL := safeWh.URL != ""
+		hasWhTok := safeWh.AuthToken != ""
+		hasWhUser := safeWh.UserKey != ""
+		safeEm.Password = ""
+		safeWh.URL = ""
+		safeWh.AuthToken = ""
+		safeWh.UserKey = ""
+		writeJSON(w, http.StatusOK, map[string]any{
+			"email":             safeEm,
+			"has_password":      hasPass,
+			"webhook":           safeWh,
+			"has_webhook_url":   hasWhURL,
+			"has_webhook_token": hasWhTok,
+			"has_webhook_user":  hasWhUser,
+			"status":            s.alerts.Status(),
+		})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminWebhookTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	saved := s.engine.Config().Webhook
+	var req config.WebhookConfig
+	if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
+		if req.URL == "" {
+			req.URL = saved.URL
+		}
+		if req.AuthToken == "" {
+			req.AuthToken = saved.AuthToken
+		}
+		if req.UserKey == "" {
+			req.UserKey = saved.UserKey
+		}
+		if req.Platform == "" {
+			req.Platform = saved.Platform
+		}
+		saved = req
+	}
+	if err := s.alerts.SendTestWebhook(saved); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "status": s.alerts.Status()})
+		return
+	}
+	plat := notify.DetectWebhookPlatform(saved.Platform, saved.URL)
+	s.audit(r, "webhook_test", fmt.Sprintf("Sent test %s webhook notification", plat))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "platform": plat, "status": s.alerts.Status()})
+}
+
+func (s *Server) handleAdminEmailTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	saved := s.engine.Config().Email
+	var req config.EmailConfig
+	if err := json.NewDecoder(r.Body).Decode(&req); err == nil && strings.TrimSpace(req.SMTPHost) != "" {
+		if req.Password == "" {
+			req.Password = saved.Password
+		}
+		saved = req
+	}
+	if err := s.alerts.SendTest(saved); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "status": s.alerts.Status()})
+		return
+	}
+	s.audit(r, "email_test", fmt.Sprintf("Sent SMTP test email to %s via %s:%d", saved.To, saved.SMTPHost, saved.SMTPPort))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": s.alerts.Status()})
+}
+
+func (s *Server) handleAdminEmailDigest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := s.alerts.SendDigestNow(s.buildDigestReport()); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "status": s.alerts.Status()})
+		return
+	}
+	s.audit(r, "email_digest", "Sent on-demand health & security digest email")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": s.alerts.Status()})
 }
 
 func (s *Server) handleRFCalibrate(w http.ResponseWriter, r *http.Request) {
