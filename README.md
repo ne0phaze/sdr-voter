@@ -20,7 +20,7 @@ Software-defined AllStarLink (`chan_voter`) receiver and voter platform written 
 
 ## Installation (Linux & Windows)
 
-Each GitHub Release includes prebuilt archives for `linux-amd64`, `linux-arm64`, `linux-armhf` (`.tar.gz`), and `windows-amd64` (`.zip`), plus interactive installer/uninstaller scripts (`install.sh` / `uninstall.sh`, `install.ps1` / `uninstall.ps1`).
+Each GitHub Release includes prebuilt binary archives for `linux-amd64`, `linux-arm64`, `linux-armhf` (`.tar.gz`), and `windows-amd64` (`.zip`) — each bundling the interactive installer/uninstaller scripts (`install.sh` / `uninstall.sh` or `install.ps1` / `uninstall.ps1`) — plus GitHub's source code archives.
 
 ### Linux (Debian / Ubuntu / Mint / Raspberry Pi OS)
 
@@ -81,7 +81,7 @@ sdr-voter --backend rtl_tcp --rtl-tcp 192.0.2.50:1234 --freq 146340000 --ctcss 1
 make build
 make test
 make cross-all
-make package VERSION=v0.3.4
+make package VERSION=v0.3.5
 ```
 
 ## Credits, Data Licenses & Acknowledgments

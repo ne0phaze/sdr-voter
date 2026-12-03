@@ -173,7 +173,7 @@ func TestWebServerPresetsStartCaptureDiagnosticsAndStop(t *testing.T) {
 	}
 	impResp.Body.Close()
 
-	// 4d. Test Reset RF/Audio/Squelch Defaults endpoint preserves freq/PL while restoring manual 36.4 dB + flat audio.
+	// 4d. Test Reset RF/Audio/Squelch Defaults endpoint preserves freq/PL while restoring manual 35.0 dB + 0.8x audio + 240 kSPS.
 	rstResp, err := http.Post(baseURL+"/api/config/reset-defaults", "application/json", nil)
 	if err != nil || rstResp.StatusCode != 200 {
 		t.Fatalf("POST /api/config/reset-defaults failed: err=%v status=%v", err, rstResp.StatusCode)
@@ -185,7 +185,7 @@ func TestWebServerPresetsStartCaptureDiagnosticsAndStop(t *testing.T) {
 		t.Fatalf("decode reset-defaults: %v", err)
 	}
 	rstResp.Body.Close()
-	if rstData.Config.SDR.FrequencyHz != 146340000 || rstData.Config.SDR.GainMode != "manual" || rstData.Config.SDR.GainDB != 36.4 || rstData.Config.DSP.Deemphasis {
+	if rstData.Config.SDR.FrequencyHz != 146340000 || rstData.Config.SDR.SampleRateHz != 240000 || rstData.Config.SDR.GainMode != "manual" || rstData.Config.SDR.GainDB != 35.0 || !rstData.Config.SDR.LowLatencyUSB || rstData.Config.DSP.AudioGain != 0.8 || rstData.Config.DSP.Deemphasis {
 		t.Fatalf("unexpected config after reset-defaults: sdr=%+v dsp=%+v", rstData.Config.SDR, rstData.Config.DSP)
 	}
 
@@ -230,6 +230,23 @@ func TestWebServerPresetsStartCaptureDiagnosticsAndStop(t *testing.T) {
 		t.Fatalf("expected 400 for out-of-range tx_buffer_samples, got err=%v status=%v", err, badBufResp.StatusCode)
 	}
 	badBufResp.Body.Close()
+
+	// 4g. Test on-demand non-intrusive USB SDR detection endpoint (/api/sdr/devices).
+	devResp, err := http.Get(baseURL + "/api/sdr/devices")
+	if err != nil || devResp.StatusCode != 200 {
+		t.Fatalf("GET /api/sdr/devices failed: err=%v status=%v", err, devResp.StatusCode)
+	}
+	var devData struct {
+		Devices []any  `json:"devices"`
+		Method  string `json:"method"`
+	}
+	if err := json.NewDecoder(devResp.Body).Decode(&devData); err != nil {
+		t.Fatalf("decode /api/sdr/devices: %v", err)
+	}
+	devResp.Body.Close()
+	if devData.Method == "" {
+		t.Fatal("expected non-empty detection method from /api/sdr/devices")
+	}
 
 	// 5. Stop receiver via POST /api/stop.
 	stopResp, err := http.Post(baseURL+"/api/stop", "application/json", nil)

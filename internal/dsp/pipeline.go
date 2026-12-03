@@ -319,8 +319,8 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 	}
 	n48 := p.iqDecim.Process(decimIn, p.iq48k)
 
-	// 1b. Compute 128-bin baseband IQ spectrum (~12.5 Hz refresh; ±24 kHz span around RX freq).
-	if p.specFrameIdx%4 == 0 && p.spectrum != nil {
+	// 1b. Compute 128-bin baseband IQ spectrum (25 Hz refresh = every 40 ms; ±24 kHz span around RX freq).
+	if p.specFrameIdx%2 == 0 && p.spectrum != nil {
 		p.lastSpectrum = p.spectrum.Compute(p.iq48k[:n48])
 	}
 	p.specFrameIdx++

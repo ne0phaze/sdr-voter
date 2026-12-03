@@ -196,9 +196,18 @@
   .manual-prose p, .manual-prose li { font-size: 0.86rem; color: var(--text); }
   .manual-prose ul { margin: 6px 0 10px 18px; padding: 0; }
   .manual-prose code { font-family: var(--mono); background: var(--bg); padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); font-size: 0.8rem; }
-  #specCanvas { height: 110px; border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom: none; }
-  #wfCanvas { height: clamp(180px, 28vh, 280px); border-top-left-radius: 0; border-top-right-radius: 0; }
+  #specCanvas { height: 145px; border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom: none; cursor: ns-resize; }
+  #wfCanvas { height: clamp(180px, 28vh, 280px); border-top-left-radius: 0; border-top-right-radius: 0; cursor: ns-resize; }
   #sparkCanvas { height: 120px; }
+  .spec-controls {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    margin-top: 8px; padding: 7px 9px; border-radius: 7px;
+    background: var(--bg); border: 1px solid var(--border); font-size: 0.74rem; color: var(--muted);
+  }
+  .spec-ctrl-grp { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 140px; min-width: 130px; }
+  .spec-ctrl-grp input[type="range"] { flex: 1; min-height: 22px; padding: 0; background: transparent; border: none; accent-color: var(--accent); }
+  .spec-ctrl-grp select { width: auto; min-height: 28px; padding: 3px 7px; font-size: 0.74rem; }
+  .spec-ctrl-val { font-family: var(--mono); color: var(--text); font-weight: 600; min-width: 44px; text-align: right; }
 
   .error-banner {
     display: none; max-width: 1440px; margin: 10px auto 0; padding: 10px 14px; border-radius: 8px;
@@ -287,11 +296,34 @@
           <span>Live SDR RF Spectrum &amp; Waterfall</span>
           <span id="wfCenterLabel" style="font-family:var(--mono);font-size:0.8rem;color:var(--text);">--- MHz (&plusmn;24 kHz)</span>
         </h2>
-        <canvas id="specCanvas" class="fluid"></canvas>
-        <canvas id="wfCanvas" class="fluid"></canvas>
+        <canvas id="specCanvas" class="fluid" title="Scroll wheel: zoom vertical scale · Shift+Scroll: adjust noise floor"></canvas>
+        <canvas id="wfCanvas" class="fluid" title="Scroll wheel: zoom vertical scale · Shift+Scroll: adjust noise floor"></canvas>
         <div class="hint" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-top:6px;">
           <span>-24 kHz &nbsp;|&nbsp; -12 kHz &nbsp;|&nbsp; <strong style="color:var(--accent)">Center RX</strong> &nbsp;|&nbsp; +12 kHz &nbsp;|&nbsp; +24 kHz</span>
-          <span id="wfMeta">128-bin baseband FFT</span>
+          <span id="wfMeta">128-bin FFT · Scroll to scale</span>
+        </div>
+        <div class="spec-controls">
+          <div class="spec-ctrl-grp">
+            <span>Floor</span>
+            <input id="specFloorSlider" type="range" min="-110" max="-30" step="1" value="-72" aria-label="Spectrum Noise Floor dB" />
+            <span id="specFloorVal" class="spec-ctrl-val">-72 dB</span>
+          </div>
+          <div class="spec-ctrl-grp">
+            <span>Scale</span>
+            <input id="specRangeSlider" type="range" min="20" max="100" step="5" value="65" aria-label="Spectrum Vertical Scale dB" />
+            <span id="specRangeVal" class="spec-ctrl-val">65 dB</span>
+          </div>
+          <button id="btnSpecAuto" type="button" style="padding:3px 9px;min-height:28px;font-size:0.74rem;" title="Auto-set noise floor below current channel baseline">Auto</button>
+          <div class="spec-ctrl-grp" style="flex:0 1 auto;min-width:auto;">
+            <span>Sweep</span>
+            <select id="wfSweepRate" aria-label="Waterfall Sweep Rate">
+              <option value="500">Slow (2 fps)</option>
+              <option value="250">Medium (4 fps)</option>
+              <option value="100" selected>Normal (10 fps)</option>
+              <option value="60">Fast (16 fps)</option>
+              <option value="40">Ultra (25 fps)</option>
+            </select>
+          </div>
         </div>
       </section>
 
@@ -469,8 +501,8 @@
             <label>
               Sample Rate (Hz)
               <select id="sampleRate">
-                <option value="288000" selected>288000</option>
-                <option value="240000">240000</option>
+                <option value="240000" selected>240000</option>
+                <option value="288000">288000</option>
                 <option value="960000">960000</option>
                 <option value="1056000">1056000</option>
                 <option value="1920000">1920000</option>
@@ -488,7 +520,7 @@
                   <option value="hw_agc">RTL-SDR Hardware AGC</option>
                 </select>
               </label>
-              <label>RF Gain (dB) <input id="gainDB" type="number" step="0.5" min="0" max="49.6" value="36.4" /></label>
+              <label>RF Gain (dB) <input id="gainDB" type="number" step="0.5" min="0" max="49.6" value="35.0" /></label>
               <label>Auto Max Ceiling (dB) <input id="gainMaxDB" type="number" step="0.5" min="0" max="49.6" value="40.2" /></label>
             </div>
             <div class="grid3">
@@ -514,9 +546,18 @@
           <div id="secRtlTcp" class="hidden"><label>rtl_tcp Server Address (host:port) <input id="rtlTcpAddr" type="text" placeholder="192.168.1.50:1234" /></label></div>
           <div id="secRtlSdr" class="hidden stack" style="gap:8px">
             <div class="grid2">
-              <label>USB Device Index <input id="deviceIndex" type="number" min="0" value="0" /></label>
+              <label>
+                USB SDR Dongle
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <select id="deviceIndex" style="flex:1">
+                    <option value="0">#0 — Click to scan USB SDRs...</option>
+                  </select>
+                  <button id="btnScanSDR" type="button" title="Scan for plugged-in RTL-SDR USB dongles" style="padding:4px 9px;white-space:nowrap;">&#8635; Scan</button>
+                </div>
+              </label>
               <label>Helper Binary Override <input id="rtlSdrBin" type="text" placeholder="auto (bundled / PATH)" /></label>
             </div>
+            <div id="sdrDetectHint" class="hint hidden" style="margin-top:-4px;"></div>
             <label class="inline"><input id="lowLatencyUSB" type="checkbox" checked /> <strong>Low-Latency USB (direct <code>rtl_sdr -b 16KB</code>, ~28–34 ms @ 240–288 kSPS)</strong></label>
             <div class="hint" style="margin-top:-4px;">Cuts USB block delay from ~455–546 ms (<code>rtl_tcp</code>) down to ~28–34 ms on Linux/macOS while keeping tight 240/288 kSPS RF selectivity. Uncheck to use <code>rtl_tcp</code> for live RF gain changes / Idle RF Baseline.</div>
           </div>
@@ -532,7 +573,7 @@
 
           <div class="grid3" style="align-items:end">
             <label class="inline" style="min-height:36px;"><input id="deemphasis" type="checkbox" /> 750 &mu;s FM De-emphasis</label>
-            <label>Audio Output Gain (x) <input id="audioGain" type="number" step="0.05" min="0.05" max="4.0" value="1.0" /></label>
+            <label>Audio Output Gain (x) <input id="audioGain" type="number" step="0.05" min="0.05" max="4.0" value="0.80" /></label>
             <button id="btnApplyAudioGain" type="button" style="width:100%">Apply Audio Live</button>
           </div>
           <div class="dev-row" style="margin-top:2px;">
@@ -727,8 +768,8 @@
 
       <h3>2. RF Gain, Sample Rate &amp; High-RF Hilltop Filtering</h3>
       <ul>
-        <li><strong>Manual Fixed Gain</strong> (default <code>36.4 dB</code>) provides the most predictable weak-signal sensitivity on remote repeater sites. Watch <em>Wideband IQ</em> and the <em>ADC CLIP</em> badge: lower manual gain if nearby transmitters cause ADC clipping.</li>
-        <li><strong>Sample Rate:</strong> <code>288000 Hz</code> (288 kSPS) is the recommended default for stable USB operation across SBCs and desktops. Higher rates (<code>960000</code> / <code>1920000</code>) increase USB bandwidth and CPU load.</li>
+        <li><strong>Manual Fixed Gain</strong> (default <code>35.0 dB</code>) provides the most predictable weak-signal sensitivity on remote repeater sites. Watch <em>Wideband IQ</em> and the <em>ADC CLIP</em> badge: lower manual gain if nearby transmitters cause ADC clipping.</li>
+        <li><strong>Sample Rate &amp; Low-Latency USB:</strong> <code>240000 Hz</code> (240 kSPS) with <strong>Low-Latency USB</strong> (<code>rtl_sdr -b 16KB</code>, ~34 ms USB block) is the recommended default for tight R820T analog IF selectivity and fast COR/audio response on 2m/70cm sites.</li>
         <li><strong>Bandpass Filtering:</strong> On multi-transmitter mountain or tower sites, placing an inline 2m (144–148 MHz) or 70cm bandpass filter/cavity ahead of the RTL-SDR dramatically lowers out-of-band RF energy and prevents receiver desense.</li>
         <li><strong>Hardware Offset Tuning:</strong> <code>sdr-voter</code> automatically tunes the RTL-SDR +53 kHz off-center and digitally mixes back to baseband to eliminate the 0 Hz DC spike and ADC-clipping harmonic buzz.</li>
       </ul>
@@ -800,6 +841,7 @@
   let devPeakHoldHz = 0, prevRxActive = false;
   let audioGainDebounce = null;
   let latestSpec = null, latestSpanHz = 48000;
+  let specFloorDB = -72, specRangeDB = 65, sseIntervalMs = 100;
 
   // Responsive Waterfall offscreen row buffer (128 bins x 220 rows)
   const WF_BINS = 128, WF_ROWS = 220;
@@ -826,14 +868,30 @@
   }
 
   function dbToRGB(db) {
-    // Map [-100 .. -15 dBFS] -> deep navy -> blue -> cyan -> green -> yellow -> red
-    const t = Math.max(0, Math.min(1, (db + 100) / 85));
+    // Map [specFloorDB .. specFloorDB + specRangeDB] -> deep navy -> blue -> cyan -> green -> yellow -> red
+    const t = Math.max(0, Math.min(1, (db - specFloorDB) / Math.max(15, specRangeDB)));
     let r = 0, g = 0, b = 0;
     if (t < 0.25) { const k = t / 0.25; r = 6; g = Math.round(14 + k * 45); b = Math.round(28 + k * 140); }
     else if (t < 0.50) { const k = (t - 0.25) / 0.25; r = 6; g = Math.round(59 + k * 165); b = Math.round(168 + k * 75); }
     else if (t < 0.75) { const k = (t - 0.50) / 0.25; r = Math.round(6 + k * 238); g = Math.round(224 + k * 15); b = Math.round(243 - k * 210); }
     else { const k = (t - 0.75) / 0.25; r = 248; g = Math.round(239 - k * 185); b = Math.round(33 - k * 20); }
     return [r, g, b];
+  }
+
+  function applySpecScaleUI(save) {
+    specFloorDB = Math.max(-110, Math.min(-30, Math.round(specFloorDB)));
+    specRangeDB = Math.max(20, Math.min(100, Math.round(specRangeDB)));
+    $('specFloorSlider').value = String(specFloorDB);
+    $('specFloorVal').textContent = `${specFloorDB} dB`;
+    $('specRangeSlider').value = String(specRangeDB);
+    $('specRangeVal').textContent = `${specRangeDB} dB`;
+    if (save) {
+      try {
+        localStorage.setItem('sdrVoterSpecFloor', String(specFloorDB));
+        localStorage.setItem('sdrVoterSpecRange', String(specRangeDB));
+      } catch (_) {}
+    }
+    renderSpectrumAndWaterfall();
   }
 
   function pushWaterfallRow(bins) {
@@ -854,16 +912,23 @@
   function renderSpectrumAndWaterfall() {
     const sCanvas = $('specCanvas'), wCanvas = $('wfCanvas');
     if (sCanvas.offsetParent === null) return;
-    const { w: sw, h: sh } = resizeCanvas(sCanvas);
+    const { w: sw, h: sh, dpr } = resizeCanvas(sCanvas);
     const sctx = sCanvas.getContext('2d');
     sctx.clearRect(0, 0, sw, sh);
 
-    // Subtle dB grid & center channel markers
+    // Subtle dB grid & axis labels
+    const topDB = specFloorDB + specRangeDB;
     sctx.strokeStyle = '#182233'; sctx.lineWidth = 1;
+    sctx.fillStyle = 'rgba(148, 163, 184, 0.75)';
+    sctx.font = `${Math.round(10 * dpr)}px ui-monospace, monospace`;
     for (let i = 1; i < 4; i++) {
       const y = (sh / 4) * i;
       sctx.beginPath(); sctx.moveTo(0, y); sctx.lineTo(sw, y); sctx.stroke();
+      const lblDB = Math.round(topDB - (specRangeDB * i) / 4);
+      sctx.fillText(`${lblDB} dB`, 6 * dpr, y - 3 * dpr);
     }
+    sctx.fillText(`${Math.round(topDB)} dB`, 6 * dpr, 12 * dpr);
+    sctx.fillText(`${Math.round(specFloorDB)} dB`, 6 * dpr, sh - 4 * dpr);
     // Highlight ±6.25 kHz NBFM passband around center
     const passW = sw * (12500 / Math.max(24000, latestSpanHz));
     sctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
@@ -875,7 +940,7 @@
       sctx.beginPath();
       for (let i = 0; i < WF_BINS; i++) {
         const x = (i / (WF_BINS - 1)) * sw;
-        const norm = Math.max(0, Math.min(1, (latestSpec[i] + 105) / 100));
+        const norm = Math.max(0, Math.min(1, (latestSpec[i] - specFloorDB) / Math.max(15, specRangeDB)));
         const y = sh - norm * (sh - 8) - 4;
         if (i === 0) sctx.moveTo(x, y); else sctx.lineTo(x, y);
       }
@@ -974,7 +1039,7 @@
     $('sdrBackend').value = cfg.sdr.backend;
     $('sampleRate').value = String(cfg.sdr.sample_rate_hz);
     $('gainMode').value = cfg.sdr.gain_mode || (cfg.sdr.gain_db < 0 ? 'hw_agc' : 'manual');
-    $('gainDB').value = cfg.sdr.gain_db < 0 ? 36.4 : cfg.sdr.gain_db;
+    $('gainDB').value = cfg.sdr.gain_db < 0 ? 35.0 : cfg.sdr.gain_db;
     $('gainMaxDB').value = cfg.sdr.gain_max_db > 0 ? cfg.sdr.gain_max_db : 40.2;
     $('ppm').value = cfg.sdr.ppm;
     $('maxDev').value = String(Math.round(cfg.dsp.max_deviation_hz));
@@ -988,7 +1053,7 @@
     $('agcMaxBoostDB').value = cfg.dsp.agc_max_boost_db >= 0 ? cfg.dsp.agc_max_boost_db : 6;
     $('agcMaxCutDB').value = cfg.dsp.agc_max_cut_db >= 0 ? cfg.dsp.agc_max_cut_db : 10;
     $('rtlTcpAddr').value = cfg.sdr.rtl_tcp_addr || '';
-    $('deviceIndex').value = cfg.sdr.device_index || 0;
+    setDeviceIndexOption(cfg.sdr.device_index || 0);
     $('rtlSdrBin').value = cfg.sdr.rtl_sdr_bin || 'rtl_sdr';
     $('lowLatencyUSB').checked = cfg.sdr.low_latency_usb !== false;
     $('filePath').value = cfg.sdr.file_path || '';
@@ -1037,7 +1102,7 @@
     cfg.sdr.sample_rate_hz = parseInt($('sampleRate').value, 10);
     cfg.sdr.gain_mode = $('gainMode').value;
     cfg.sdr.gain_db = parseFloat($('gainDB').value);
-    if (isNaN(cfg.sdr.gain_db)) cfg.sdr.gain_db = 36.4;
+    if (isNaN(cfg.sdr.gain_db)) cfg.sdr.gain_db = 35.0;
     cfg.sdr.gain_max_db = parseFloat($('gainMaxDB').value) || 40.2;
     cfg.sdr.ppm = parseInt($('ppm').value, 10) || 0;
     cfg.sdr.rtl_tcp_addr = $('rtlTcpAddr').value.trim();
@@ -1528,11 +1593,12 @@
   function connectStreams() {
     if (publicES) { publicES.close(); publicES = null; }
     if (privateES) { privateES.close(); privateES = null; }
+    const qs = `?ms=${sseIntervalMs}`;
     if (auth.authenticated) {
-      privateES = new EventSource('/api/events');
+      privateES = new EventSource('/api/events' + qs);
       privateES.onmessage = (ev) => updateUI(JSON.parse(ev.data));
     } else {
-      publicES = new EventSource('/api/public/events');
+      publicES = new EventSource('/api/public/events' + qs);
       publicES.onmessage = (ev) => updateTelemetryCommon(JSON.parse(ev.data));
     }
   }
@@ -1821,8 +1887,116 @@
     finally { audioAbort = null; $('btnListen').textContent = '🔊 Listen Live'; }
   });
 
+  let sdrScanBusy = false, lastSdrScanTs = 0;
+  function setDeviceIndexOption(idx) {
+    const sel = $('deviceIndex');
+    const val = String(Math.max(0, parseInt(idx, 10) || 0));
+    if (![...sel.options].some(o => o.value === val)) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = `#${val} — USB Device #${val} (click to scan)`;
+      sel.appendChild(opt);
+    }
+    sel.value = val;
+  }
+  async function scanSDRDevices(force) {
+    if (!auth.authenticated || sdrScanBusy) return;
+    const now = Date.now();
+    if (!force && now - lastSdrScanTs < 2500) return;
+    sdrScanBusy = true;
+    lastSdrScanTs = now;
+    const hint = $('sdrDetectHint');
+    hint.classList.remove('hidden');
+    hint.textContent = 'Scanning USB RTL-SDR dongles...';
+    const sel = $('deviceIndex');
+    const prevVal = sel.value || '0';
+    try {
+      const resp = await fetch('/api/sdr/devices');
+      if (!resp.ok) { hint.textContent = 'USB scan failed.'; return; }
+      const d = await resp.json();
+      const devs = d.devices || [];
+      sel.innerHTML = '';
+      for (const dev of devs) {
+        const opt = document.createElement('option');
+        opt.value = String(dev.index);
+        opt.textContent = dev.label || `#${dev.index} — RTL-SDR`;
+        sel.appendChild(opt);
+      }
+      if (devs.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = prevVal;
+        opt.textContent = `#${prevVal} — (No USB RTL-SDR detected)`;
+        sel.appendChild(opt);
+        hint.textContent = d.note ? `No USB RTL-SDR detected (${d.note}).` : 'No USB RTL-SDR dongles detected.';
+      } else {
+        if (![...sel.options].some(o => o.value === prevVal)) {
+          const opt = document.createElement('option');
+          opt.value = prevVal;
+          opt.textContent = `#${prevVal} — Configured index #${prevVal} (not detected)`;
+          sel.appendChild(opt);
+        }
+        sel.value = prevVal;
+        hint.textContent = `Detected ${devs.length} RTL-SDR dongle(s) via ${d.method}${d.note ? ' · ' + d.note : ''}.`;
+      }
+    } catch (e) {
+      hint.textContent = 'USB scan error: ' + String(e);
+    } finally {
+      sdrScanBusy = false;
+    }
+  }
+  $('deviceIndex').addEventListener('pointerdown', () => scanSDRDevices(false));
+  $('deviceIndex').addEventListener('focus', () => scanSDRDevices(false));
+  $('btnScanSDR').addEventListener('click', () => scanSDRDevices(true));
+
+  // Spectrum floor / scale / scroll-wheel zoom & waterfall sweep rate controls
+  $('specFloorSlider').addEventListener('input', () => {
+    specFloorDB = parseInt($('specFloorSlider').value, 10);
+    applySpecScaleUI(true);
+  });
+  $('specRangeSlider').addEventListener('input', () => {
+    specRangeDB = parseInt($('specRangeSlider').value, 10);
+    applySpecScaleUI(true);
+  });
+  $('btnSpecAuto').addEventListener('click', () => {
+    if (!latestSpec || latestSpec.length < WF_BINS) return;
+    // Measure median inside center passband (bins 44..84) and place floor ~8 dB below it.
+    const center = latestSpec.slice(44, 84).slice().sort((a, b) => a - b);
+    const med = center[Math.floor(center.length / 2)];
+    specFloorDB = Math.max(-110, Math.min(-35, med - 8));
+    applySpecScaleUI(true);
+  });
+  $('wfSweepRate').addEventListener('change', () => {
+    const ms = parseInt($('wfSweepRate').value, 10) || 100;
+    sseIntervalMs = Math.max(40, Math.min(500, ms));
+    try { localStorage.setItem('sdrVoterSweepMs', String(sseIntervalMs)); } catch (_) {}
+    connectStreams();
+  });
+  function handleSpecWheel(ev) {
+    ev.preventDefault();
+    const dir = ev.deltaY > 0 ? 1 : -1;
+    if (ev.shiftKey) {
+      specFloorDB += dir * 5;
+    } else {
+      // Scroll up = zoom in (smaller dB span, taller signals); scroll down = zoom out (wider span)
+      specRangeDB += dir * 5;
+    }
+    applySpecScaleUI(true);
+  }
+  $('specCanvas').addEventListener('wheel', handleSpecWheel, { passive: false });
+  $('wfCanvas').addEventListener('wheel', handleSpecWheel, { passive: false });
+
   try {
     $('chkExperimental').checked = localStorage.getItem('sdrVoterExp') === '1';
+    const savedFloor = parseInt(localStorage.getItem('sdrVoterSpecFloor'), 10);
+    if (Number.isFinite(savedFloor)) specFloorDB = savedFloor;
+    const savedRange = parseInt(localStorage.getItem('sdrVoterSpecRange'), 10);
+    if (Number.isFinite(savedRange)) specRangeDB = savedRange;
+    const savedMs = parseInt(localStorage.getItem('sdrVoterSweepMs'), 10);
+    if (Number.isFinite(savedMs) && savedMs >= 40 && savedMs <= 500) {
+      sseIntervalMs = savedMs;
+      $('wfSweepRate').value = String(savedMs);
+    }
+    applySpecScaleUI(false);
     applyTheme(localStorage.getItem('sdrVoterTheme') || 'midnight');
   } catch (_) {}
   refreshAuthAndBoot().catch(e => showError('Init failed: ' + e.message));

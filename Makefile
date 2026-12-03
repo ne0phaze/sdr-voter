@@ -62,11 +62,6 @@ package: cross-all
 		cp LICENSE "$$stage/LICENSE"; \
 		(cd dist/release && zip -rq "$(BINARY)-$(VERSION)-windows-amd64.zip" "$(BINARY)-$(VERSION)-windows-amd64"); \
 		rm -rf "$$stage"
-	@cp scripts/install.sh dist/release/install.sh
-	@cp scripts/uninstall.sh dist/release/uninstall.sh
-	@cp scripts/install.ps1 dist/release/install.ps1
-	@cp scripts/uninstall.ps1 dist/release/uninstall.ps1
-	@cd dist/release && sha256sum $(BINARY)-$(VERSION)-linux-*.tar.gz $(BINARY)-$(VERSION)-windows-*.zip install.sh uninstall.sh install.ps1 uninstall.ps1 > SHA256SUMS
 	@ls -lh dist/release/
 
 run-synth: build

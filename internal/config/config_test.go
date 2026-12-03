@@ -14,14 +14,14 @@ func TestLoadExampleConfig(t *testing.T) {
 	if cfg.SDR.Backend != "synth" {
 		t.Fatalf("expected backend synth, got %q", cfg.SDR.Backend)
 	}
-	if cfg.SDR.SampleRateHz != 288000 {
-		t.Fatalf("expected sample_rate_hz 288000, got %d", cfg.SDR.SampleRateHz)
+	if cfg.SDR.SampleRateHz != 240000 {
+		t.Fatalf("expected sample_rate_hz 240000, got %d", cfg.SDR.SampleRateHz)
 	}
-	if cfg.SDR.GainMode != "manual" || cfg.SDR.GainDB != 36.4 {
-		t.Fatalf("expected default manual 36.4 dB gain, got mode=%q gain=%.1f", cfg.SDR.GainMode, cfg.SDR.GainDB)
+	if cfg.SDR.GainMode != "manual" || cfg.SDR.GainDB != 35.0 || !cfg.SDR.LowLatencyUSB {
+		t.Fatalf("expected default manual 35.0 dB gain + low_latency_usb=true, got mode=%q gain=%.1f low_lat=%v", cfg.SDR.GainMode, cfg.SDR.GainDB, cfg.SDR.LowLatencyUSB)
 	}
-	if cfg.DSP.Deemphasis || cfg.DSP.AudioAGC {
-		t.Fatalf("expected deemphasis=false and audio_agc=false by default, got %+v", cfg.DSP)
+	if cfg.DSP.Deemphasis || cfg.DSP.AudioAGC || cfg.DSP.AudioGain != 0.8 {
+		t.Fatalf("expected deemphasis=false, audio_agc=false, audio_gain=0.8 by default, got %+v", cfg.DSP)
 	}
 	if cfg.Squelch.Mode != "ctcss" || cfg.Squelch.CTCSSHz != 100.0 {
 		t.Fatalf("unexpected squelch config: %+v", cfg.Squelch)
@@ -54,7 +54,7 @@ func TestResetTuningDefaultsPreservesIdentityAndVoter(t *testing.T) {
 	if !reset.Voter.Enabled || reset.Voter.Host != "198.51.100.10" || reset.Voter.ClientPassword != "secret" {
 		t.Fatalf("expected voter credentials preserved, got %+v", reset.Voter)
 	}
-	if reset.SDR.SampleRateHz != 288000 || reset.SDR.GainMode != "manual" || reset.SDR.GainDB != 36.4 || reset.DSP.Deemphasis || reset.DSP.AudioAGC || reset.DSP.AudioGain != 1.0 {
+	if reset.SDR.SampleRateHz != 240000 || reset.SDR.GainMode != "manual" || reset.SDR.GainDB != 35.0 || !reset.SDR.LowLatencyUSB || reset.DSP.Deemphasis || reset.DSP.AudioAGC || reset.DSP.AudioGain != 0.8 {
 		t.Fatalf("expected RF/Audio tuning reset to defaults, got sdr=%+v dsp=%+v", reset.SDR, reset.DSP)
 	}
 	if reset.Squelch.CarrierOpenDBFS != -65.0 || reset.Squelch.QuietingOpenDB != 6.0 {

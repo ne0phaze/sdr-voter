@@ -115,9 +115,9 @@ func Default() Config {
 			Backend:        "synth",
 			FrequencyHz:    146520000,
 			OffsetHz:       53000,
-			SampleRateHz:   288000,
+			SampleRateHz:   240000,
 			GainMode:       "manual",
-			GainDB:         36.4,
+			GainDB:         35.0,
 			GainMaxDB:      40.2,
 			PPM:            0,
 			DeviceIndex:    0,
@@ -138,7 +138,7 @@ func Default() Config {
 			MaxDeviationHz: 5000.0,
 			Deemphasis:     false,
 			HighpassHz:     300.0,
-			AudioGain:      1.0,
+			AudioGain:      0.8,
 			AudioAGC:       false,
 			TargetDevHz:    2500.0,
 			AGCMaxBoostDB:  6.0,
@@ -280,6 +280,7 @@ func ResetTuningDefaults(c Config) Config {
 	c.SDR.GainDB = def.SDR.GainDB
 	c.SDR.GainMaxDB = def.SDR.GainMaxDB
 	c.SDR.PPM = def.SDR.PPM
+	c.SDR.LowLatencyUSB = def.SDR.LowLatencyUSB
 
 	c.DSP = def.DSP
 

@@ -11,11 +11,13 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ne0phaze/sdr-voter/internal/config"
 	"github.com/ne0phaze/sdr-voter/internal/engine"
+	"github.com/ne0phaze/sdr-voter/internal/sdr"
 	"github.com/ne0phaze/sdr-voter/internal/telemetry"
 )
 
@@ -107,6 +109,7 @@ func NewServer(eng *engine.Engine, listenAddr string) *Server {
 	mux.HandleFunc("/api/gain", s.requireAuth(s.handleLiveGain))
 	mux.HandleFunc("/api/audio-gain", s.requireAuth(s.handleLiveAudioGain))
 	mux.HandleFunc("/api/voter-buffer", s.requireAuth(s.handleLiveVoterBuffer))
+	mux.HandleFunc("/api/sdr/devices", s.requireAuth(s.handleSDRDevices))
 	mux.HandleFunc("/api/rf/calibrate", s.requireAuth(s.handleRFCalibrate))
 	mux.HandleFunc("/api/rf/calibrate-live", s.requireAuth(s.handleRFCalibrateLive))
 
@@ -314,6 +317,24 @@ func (s *Server) handlePublicState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.buildPublicState())
 }
 
+func parseSSEInterval(r *http.Request) time.Duration {
+	const defaultMs = 100
+	raw := strings.TrimSpace(r.URL.Query().Get("ms"))
+	if raw == "" {
+		return defaultMs * time.Millisecond
+	}
+	ms, err := strconv.Atoi(raw)
+	if err != nil {
+		return defaultMs * time.Millisecond
+	}
+	if ms < 40 {
+		ms = 40
+	} else if ms > 500 {
+		ms = 500
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
 func (s *Server) handlePublicEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -334,7 +355,7 @@ func (s *Server) handlePublicEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	send()
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(parseSSEInterval(r))
 	defer ticker.Stop()
 
 	for {
@@ -813,7 +834,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	send()
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(parseSSEInterval(r))
 	defer ticker.Stop()
 
 	for {
@@ -1164,6 +1185,15 @@ func (s *Server) handleLiveVoterBuffer(w http.ResponseWriter, r *http.Request) {
 		Config:     cfg,
 		ConfigPath: s.saveCfgPath,
 	})
+}
+
+func (s *Server) handleSDRDevices(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	res := sdr.DetectLocalRTLSDRs(r.Context(), s.engine.State().Running)
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleRFCalibrate(w http.ResponseWriter, r *http.Request) {

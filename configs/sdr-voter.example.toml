@@ -8,12 +8,12 @@ backend = "synth"
 frequency_hz = 146520000
 # Hardware IF offset tuning in Hz (default 53000; avoids 0 Hz DC spike & ADC-clipping harmonic buzz)
 offset_hz = 53000
-# IQ sample rate in Hz (multiple of 48000; 288000 recommended default for stable USB/SBC operation)
-sample_rate_hz = 288000
+# IQ sample rate in Hz (multiple of 48000; 240000 recommended default for tight R820T IF selectivity + low USB latency)
+sample_rate_hz = 240000
 # RF gain mode: "manual" (recommended default), "smart_auto", or "hw_agc"
 gain_mode = "manual"
-# RF gain / baseline in dB (0.0 to 49.6; 36.4 dB is a proven 2m weak-signal hilltop default)
-gain_db = 36.4
+# RF gain / baseline in dB (0.0 to 49.6; 35.0 dB recommended default)
+gain_db = 35.0
 # Auto-gain maximum ceiling in dB (when gain_mode = "smart_auto")
 gain_max_db = 40.2
 # Frequency correction in PPM
@@ -48,7 +48,7 @@ deemphasis = false
 # Voice high-pass filter cutoff in Hz (strips CTCSS tone from voice audio)
 highpass_hz = 300.0
 # Output audio gain multiplier
-audio_gain = 1.0
+audio_gain = 0.8
 # Speech-gated voice AGC + soft peak limiter (experimental; default false = transparent pass-through)
 audio_agc = false
 # Target peak deviation ceiling in Hz when audio_agc = true (2500 Hz keeps safe headroom under 3 kHz repeater TX limiters)
