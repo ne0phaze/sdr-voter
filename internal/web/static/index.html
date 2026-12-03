@@ -196,8 +196,19 @@
   .manual-prose p, .manual-prose li { font-size: 0.86rem; color: var(--text); }
   .manual-prose ul { margin: 6px 0 10px 18px; padding: 0; }
   .manual-prose code { font-family: var(--mono); background: var(--bg); padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); font-size: 0.8rem; }
-  #specCanvas { height: 145px; border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom: none; cursor: ns-resize; }
-  #wfCanvas { height: clamp(180px, 28vh, 280px); border-top-left-radius: 0; border-top-right-radius: 0; cursor: ns-resize; }
+  #specCanvas { height: 200px; border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom: none; cursor: ns-resize; }
+  #wfCanvas { height: 200px; border-top-left-radius: 0; border-top-right-radius: 0; cursor: ns-resize; }
+  .spec-splitter {
+    height: 10px; background: var(--panel-alt); border-left: 1px solid var(--border); border-right: 1px solid var(--border);
+    cursor: row-resize; display: flex; align-items: center; justify-content: center; user-select: none; touch-action: none;
+  }
+  .spec-splitter:hover, .spec-splitter.dragging { background: #0c4a6e; }
+  .spec-splitter::after {
+    content: ""; width: 42px; height: 3px; border-radius: 999px; background: var(--muted); opacity: 0.7;
+  }
+  .spec-splitter:hover::after, .spec-splitter.dragging::after { background: var(--accent); opacity: 1; }
+  .scan-spin { display: inline-block; animation: spin 0.9s linear infinite; }
+  @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
   #sparkCanvas { height: 120px; }
   .spec-controls {
     display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
@@ -297,10 +308,11 @@
           <span id="wfCenterLabel" style="font-family:var(--mono);font-size:0.8rem;color:var(--text);">--- MHz (&plusmn;24 kHz)</span>
         </h2>
         <canvas id="specCanvas" class="fluid" title="Scroll wheel: zoom vertical scale · Shift+Scroll: adjust noise floor"></canvas>
+        <div id="specWfSplitter" class="spec-splitter" title="Drag up/down to adjust Live Spectrum vs Waterfall history height"></div>
         <canvas id="wfCanvas" class="fluid" title="Scroll wheel: zoom vertical scale · Shift+Scroll: adjust noise floor"></canvas>
         <div class="hint" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-top:6px;">
           <span>-24 kHz &nbsp;|&nbsp; -12 kHz &nbsp;|&nbsp; <strong style="color:var(--accent)">Center RX</strong> &nbsp;|&nbsp; +12 kHz &nbsp;|&nbsp; +24 kHz</span>
-          <span id="wfMeta">128-bin FFT · Scroll to scale</span>
+          <span id="wfMeta">128-bin FFT · Scroll to scale · Drag divider to resize</span>
         </div>
         <div class="spec-controls">
           <div class="spec-ctrl-grp">
@@ -322,6 +334,16 @@
               <option value="100" selected>Normal (10 fps)</option>
               <option value="60">Fast (16 fps)</option>
               <option value="40">Ultra (25 fps)</option>
+            </select>
+          </div>
+          <div class="spec-ctrl-grp" style="flex:0 1 auto;min-width:auto;">
+            <span>Layout</span>
+            <select id="wfSplitSelect" aria-label="Spectrum vs Waterfall Split">
+              <option value="35">35% Spec / 65% WF</option>
+              <option value="50" selected>50% Spec / 50% WF</option>
+              <option value="65">65% Spec / 35% WF</option>
+              <option value="80">80% Spec / 20% WF</option>
+              <option value="100">Spectrum Only</option>
             </select>
           </div>
         </div>
@@ -494,7 +516,7 @@
               <select id="sdrBackend">
                 <option value="synth">Synthetic NBFM + PL Bench Generator</option>
                 <option value="rtl_tcp">Remote rtl_tcp Server (LAN / VPN)</option>
-                <option value="rtlsdr">Local RTL-SDR USB Dongle (rtl_sdr)</option>
+                <option value="rtlsdr">Local SDR Hardware (rtl_sdr)</option>
                 <option value="file">Recorded IQ File (.cu8 / .cf32)</option>
               </select>
             </label>
@@ -547,13 +569,13 @@
           <div id="secRtlSdr" class="hidden stack" style="gap:8px">
             <div class="grid2">
               <label>
-                USB SDR Dongle
-                <div style="display:flex;gap:6px;align-items:center;">
-                  <select id="deviceIndex" style="flex:1">
-                    <option value="0">#0 — Click to scan USB SDRs...</option>
-                  </select>
-                  <button id="btnScanSDR" type="button" title="Scan for plugged-in RTL-SDR USB dongles" style="padding:4px 9px;white-space:nowrap;">&#8635; Scan</button>
-                </div>
+                <span style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                  <span>SDR Device</span>
+                  <span id="sdrScanBadge" class="badge b-info" style="font-size:0.66rem;text-transform:none;">Click to scan</span>
+                </span>
+                <select id="deviceIndex">
+                  <option value="0">#0 — Click to scan SDR devices...</option>
+                </select>
               </label>
               <label>Helper Binary Override <input id="rtlSdrBin" type="text" placeholder="auto (bundled / PATH)" /></label>
             </div>
@@ -841,7 +863,8 @@
   let devPeakHoldHz = 0, prevRxActive = false;
   let audioGainDebounce = null;
   let latestSpec = null, latestSpanHz = 48000;
-  let specFloorDB = -72, specRangeDB = 65, sseIntervalMs = 100;
+  let specFloorDB = -72, specRangeDB = 65, sseIntervalMs = 100, specSplitPct = 50;
+  const SPEC_WF_TOTAL_PX = 400;
 
   // Responsive Waterfall offscreen row buffer (128 bins x 220 rows)
   const WF_BINS = 128, WF_ROWS = 220;
@@ -949,12 +972,16 @@
       sctx.fillStyle = 'rgba(56, 189, 248, 0.16)'; sctx.fill();
     }
 
-    const { w: ww, h: wh } = resizeCanvas(wCanvas);
-    const wctx = wCanvas.getContext('2d');
-    wctx.imageSmoothingEnabled = false;
-    wctx.drawImage(wfOff, 0, 0, WF_BINS, WF_ROWS, 0, 0, ww, wh);
-    wctx.strokeStyle = 'rgba(56, 189, 248, 0.35)'; wctx.lineWidth = 1;
-    wctx.beginPath(); wctx.moveTo(ww / 2, 0); wctx.lineTo(ww / 2, wh); wctx.stroke();
+    if (wCanvas.offsetParent !== null && specSplitPct < 98) {
+      const { w: ww, h: wh, dpr: wdpr } = resizeCanvas(wCanvas);
+      const wctx = wCanvas.getContext('2d');
+      wctx.imageSmoothingEnabled = false;
+      // Reducing waterfall height trims older history rows instead of squishing pixels.
+      const visRows = Math.max(24, Math.min(WF_ROWS, Math.round((wh / wdpr) * 1.1)));
+      wctx.drawImage(wfOff, 0, 0, WF_BINS, visRows, 0, 0, ww, wh);
+      wctx.strokeStyle = 'rgba(56, 189, 248, 0.35)'; wctx.lineWidth = 1;
+      wctx.beginPath(); wctx.moveTo(ww / 2, 0); wctx.lineTo(ww / 2, wh); wctx.stroke();
+    }
   }
 
   function renderSparkline() {
@@ -1894,59 +1921,134 @@
     if (![...sel.options].some(o => o.value === val)) {
       const opt = document.createElement('option');
       opt.value = val;
-      opt.textContent = `#${val} — USB Device #${val} (click to scan)`;
+      opt.textContent = `#${val} — SDR Device #${val} (click to scan)`;
       sel.appendChild(opt);
     }
     sel.value = val;
   }
-  async function scanSDRDevices(force) {
+  async function scanSDRDevices() {
     if (!auth.authenticated || sdrScanBusy) return;
     const now = Date.now();
-    if (!force && now - lastSdrScanTs < 2500) return;
+    if (now - lastSdrScanTs < 1500) return;
     sdrScanBusy = true;
     lastSdrScanTs = now;
+    const badge = $('sdrScanBadge');
     const hint = $('sdrDetectHint');
+    badge.className = 'badge b-warn';
+    badge.innerHTML = '<span class="scan-spin">&#9696;</span> Scanning...';
     hint.classList.remove('hidden');
-    hint.textContent = 'Scanning USB RTL-SDR dongles...';
+    hint.textContent = 'Scanning attached SDR hardware...';
     const sel = $('deviceIndex');
     const prevVal = sel.value || '0';
+    const minVisualDelay = new Promise(r => setTimeout(r, 420));
     try {
-      const resp = await fetch('/api/sdr/devices');
-      if (!resp.ok) { hint.textContent = 'USB scan failed.'; return; }
+      const [resp] = await Promise.all([fetch('/api/sdr/devices'), minVisualDelay]);
+      if (!resp.ok) {
+        badge.className = 'badge b-err';
+        badge.textContent = 'Scan failed';
+        hint.textContent = 'SDR hardware scan failed.';
+        return;
+      }
       const d = await resp.json();
       const devs = d.devices || [];
+      const tsStr = new Date().toLocaleTimeString([], { hour12: false });
       sel.innerHTML = '';
       for (const dev of devs) {
         const opt = document.createElement('option');
         opt.value = String(dev.index);
-        opt.textContent = dev.label || `#${dev.index} — RTL-SDR`;
+        opt.textContent = dev.label || `#${dev.index} — SDR Device`;
         sel.appendChild(opt);
       }
       if (devs.length === 0) {
         const opt = document.createElement('option');
         opt.value = prevVal;
-        opt.textContent = `#${prevVal} — (No USB RTL-SDR detected)`;
+        opt.textContent = `#${prevVal} — (No SDR hardware detected)`;
         sel.appendChild(opt);
-        hint.textContent = d.note ? `No USB RTL-SDR detected (${d.note}).` : 'No USB RTL-SDR dongles detected.';
+        badge.className = 'badge b-warn';
+        badge.textContent = `Scanned ${tsStr} · 0 found`;
+        hint.textContent = d.note ? `No SDR devices detected (${d.note}).` : 'No SDR devices detected.';
       } else {
         if (![...sel.options].some(o => o.value === prevVal)) {
           const opt = document.createElement('option');
           opt.value = prevVal;
-          opt.textContent = `#${prevVal} — Configured index #${prevVal} (not detected)`;
+          opt.textContent = `#${prevVal} — Configured #${prevVal} (not detected)`;
           sel.appendChild(opt);
         }
         sel.value = prevVal;
-        hint.textContent = `Detected ${devs.length} RTL-SDR dongle(s) via ${d.method}${d.note ? ' · ' + d.note : ''}.`;
+        badge.className = 'badge b-ok';
+        badge.textContent = `● Scanned ${tsStr} · ${devs.length} found`;
+        hint.textContent = `Live scan at ${tsStr}: ${devs.length} SDR device(s) via ${d.method}${d.note ? ' · ' + d.note : ''}.`;
       }
     } catch (e) {
-      hint.textContent = 'USB scan error: ' + String(e);
+      badge.className = 'badge b-err';
+      badge.textContent = 'Scan error';
+      hint.textContent = 'SDR scan error: ' + String(e);
     } finally {
       sdrScanBusy = false;
     }
   }
-  $('deviceIndex').addEventListener('pointerdown', () => scanSDRDevices(false));
-  $('deviceIndex').addEventListener('focus', () => scanSDRDevices(false));
-  $('btnScanSDR').addEventListener('click', () => scanSDRDevices(true));
+  $('deviceIndex').addEventListener('pointerdown', () => scanSDRDevices());
+  $('deviceIndex').addEventListener('focus', () => scanSDRDevices());
+
+  // Spectrum vs Waterfall vertical split (draggable handle + Layout dropdown)
+  function applySpecSplit(pct, save) {
+    specSplitPct = Math.max(25, Math.min(100, Math.round(pct)));
+    const specEl = $('specCanvas'), wfEl = $('wfCanvas');
+    if (specSplitPct >= 96) {
+      specSplitPct = 100;
+      specEl.style.height = `${SPEC_WF_TOTAL_PX}px`;
+      specEl.style.borderBottomLeftRadius = '8px';
+      specEl.style.borderBottomRightRadius = '8px';
+      specEl.style.borderBottom = '1px solid var(--border)';
+      wfEl.classList.add('hidden');
+    } else {
+      const specPx = Math.round((SPEC_WF_TOTAL_PX * specSplitPct) / 100);
+      const wfPx = Math.max(48, SPEC_WF_TOTAL_PX - specPx);
+      specEl.style.height = `${specPx}px`;
+      specEl.style.borderBottomLeftRadius = '0';
+      specEl.style.borderBottomRightRadius = '0';
+      specEl.style.borderBottom = 'none';
+      wfEl.style.height = `${wfPx}px`;
+      wfEl.classList.remove('hidden');
+    }
+    const sel = $('wfSplitSelect');
+    const presets = [35, 50, 65, 80, 100];
+    let nearest = presets[0];
+    for (const p of presets) { if (Math.abs(p - specSplitPct) < Math.abs(nearest - specSplitPct)) nearest = p; }
+    sel.value = String(nearest);
+    if (save) {
+      try { localStorage.setItem('sdrVoterSpecSplit', String(specSplitPct)); } catch (_) {}
+    }
+    renderSpectrumAndWaterfall();
+  }
+  $('wfSplitSelect').addEventListener('change', () => {
+    applySpecSplit(parseInt($('wfSplitSelect').value, 10) || 50, true);
+  });
+  (() => {
+    const handle = $('specWfSplitter');
+    let dragging = false, startY = 0, startPct = 50;
+    handle.addEventListener('pointerdown', (ev) => {
+      dragging = true; startY = ev.clientY; startPct = specSplitPct;
+      handle.classList.add('dragging');
+      handle.setPointerCapture(ev.pointerId);
+      ev.preventDefault();
+    });
+    handle.addEventListener('pointermove', (ev) => {
+      if (!dragging) return;
+      const dy = ev.clientY - startY;
+      const deltaPct = (dy / SPEC_WF_TOTAL_PX) * 100;
+      applySpecSplit(startPct + deltaPct, false);
+    });
+    const endDrag = (ev) => {
+      if (!dragging) return;
+      dragging = false;
+      handle.classList.remove('dragging');
+      try { handle.releasePointerCapture(ev.pointerId); } catch (_) {}
+      applySpecSplit(specSplitPct, true);
+    };
+    handle.addEventListener('pointerup', endDrag);
+    handle.addEventListener('pointercancel', endDrag);
+  })();
 
   // Spectrum floor / scale / scroll-wheel zoom & waterfall sweep rate controls
   $('specFloorSlider').addEventListener('input', () => {
@@ -1996,6 +2098,9 @@
       sseIntervalMs = savedMs;
       $('wfSweepRate').value = String(savedMs);
     }
+    const savedSplit = parseInt(localStorage.getItem('sdrVoterSpecSplit'), 10);
+    if (Number.isFinite(savedSplit)) specSplitPct = savedSplit;
+    applySpecSplit(specSplitPct, false);
     applySpecScaleUI(false);
     applyTheme(localStorage.getItem('sdrVoterTheme') || 'midnight');
   } catch (_) {}
