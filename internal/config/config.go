@@ -94,6 +94,7 @@ type VoterConfig struct {
 	TimingMode      string `json:"timing_mode"`
 	FollowHostFlags bool   `json:"follow_host_flags"`
 	DSCP            int    `json:"dscp"`
+	TxBufferSamples int    `json:"tx_buffer_samples"`
 	GPSLat          string `json:"gps_lat"`
 	GPSLon          string `json:"gps_lon"`
 	GPSElev         string `json:"gps_elev"`
@@ -396,6 +397,7 @@ general_purpose = %t
 timing_mode = %q
 follow_host_flags = %t
 dscp = %d
+tx_buffer_samples = %d
 gps_lat = %q
 gps_lon = %q
 gps_elev = %q
@@ -416,7 +418,7 @@ web_listen = %q
 		c.Squelch.AttackMs, c.Squelch.HangMs, c.Squelch.NoiseRefAuto, c.Squelch.FastUnkey, c.Squelch.FastUnkeyMinDB, c.Squelch.RSSIBewMode, c.Squelch.RSSICurve,
 		c.Audio.Sink, c.Audio.OutputPath, c.Audio.Gated,
 		c.Voter.Enabled, c.Voter.Host, c.Voter.Port, c.Voter.AltHost, c.Voter.AltPort, clientPass, hostPass, c.Voter.GeneralPurpose, c.Voter.TimingMode,
-		c.Voter.FollowHostFlags, c.Voter.DSCP, c.Voter.GPSLat, c.Voter.GPSLon, c.Voter.GPSElev,
+		c.Voter.FollowHostFlags, c.Voter.DSCP, c.Voter.TxBufferSamples, c.Voter.GPSLat, c.Voter.GPSLon, c.Voter.GPSElev,
 		c.Telemetry.PrintIntervalMs, c.Telemetry.RingBufferSize, c.Telemetry.WebEnabled, c.Telemetry.WebListen,
 	)
 }
@@ -799,6 +801,12 @@ func (c *Config) applyKey(section, key, raw string) error {
 				return err
 			}
 			c.Voter.DSCP = v
+		case "tx_buffer_samples":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.TxBufferSamples = v
 		case "gps_lat":
 			s, err := parseString(raw)
 			if err != nil {
@@ -914,6 +922,9 @@ func (c Config) Validate() error {
 	}
 	if c.Voter.DSCP < 0 || c.Voter.DSCP > 63 {
 		return fmt.Errorf("voter.dscp (%d) must be in [0, 63]", c.Voter.DSCP)
+	}
+	if c.Voter.TxBufferSamples < 0 || c.Voter.TxBufferSamples > 6400 {
+		return fmt.Errorf("voter.tx_buffer_samples (%d) must be in [0, 6400] (0-800 ms @ 8 kHz)", c.Voter.TxBufferSamples)
 	}
 	switch c.Audio.Sink {
 	case "null", "wav", "raw":

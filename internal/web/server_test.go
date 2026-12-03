@@ -210,6 +210,27 @@ func TestWebServerPresetsStartCaptureDiagnosticsAndStop(t *testing.T) {
 	}
 	badAGResp.Body.Close()
 
+	// 4f. Test live RTCM voter buffer update endpoint (/api/voter-buffer).
+	bufResp, err := http.Post(baseURL+"/api/voter-buffer", "application/json", strings.NewReader(`{"tx_buffer_samples":640}`))
+	if err != nil || bufResp.StatusCode != 200 {
+		t.Fatalf("POST /api/voter-buffer failed: err=%v status=%v", err, bufResp.StatusCode)
+	}
+	var bufData struct {
+		Config config.Config `json:"config"`
+	}
+	if err := json.NewDecoder(bufResp.Body).Decode(&bufData); err != nil {
+		t.Fatalf("decode voter-buffer: %v", err)
+	}
+	bufResp.Body.Close()
+	if bufData.Config.Voter.TxBufferSamples != 640 {
+		t.Fatalf("expected live tx_buffer_samples=640, got %d", bufData.Config.Voter.TxBufferSamples)
+	}
+	badBufResp, err := http.Post(baseURL+"/api/voter-buffer", "application/json", strings.NewReader(`{"tx_buffer_samples":9999}`))
+	if err != nil || badBufResp.StatusCode != 400 {
+		t.Fatalf("expected 400 for out-of-range tx_buffer_samples, got err=%v status=%v", err, badBufResp.StatusCode)
+	}
+	badBufResp.Body.Close()
+
 	// 5. Stop receiver via POST /api/stop.
 	stopResp, err := http.Post(baseURL+"/api/stop", "application/json", nil)
 	if err != nil || stopResp.StatusCode != 200 {

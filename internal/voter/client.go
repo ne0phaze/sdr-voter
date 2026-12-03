@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ne0phaze/sdr-voter/internal/config"
@@ -27,7 +28,8 @@ const (
 	dnsRefreshInterval  = 60 * time.Second
 	minPingInterval     = 95 * time.Millisecond
 	txFrameInterval     = 20 * time.Millisecond
-	txQueueCapacity     = 48 // 960 ms burst headroom (absorbs even 240 kSPS 546 ms rtl_tcp blocks)
+	maxTxBufferSamples  = 6400 // RTCM Menu 7 max: 6400 samples @ 8 kHz = 800 ms
+	txQueueCapacity     = 88   // 1.76 s headroom (covers 6400-sample max buffer + USB burst jitter)
 )
 
 // Status describes live chan_voter UDP client telemetry for CLI/Web UI/diagnostics.
@@ -39,6 +41,10 @@ type Status struct {
 	HostVerified    bool      `json:"host_verified"`
 	HostFlags       uint8     `json:"host_flags"`
 	DSCP            int       `json:"dscp,omitempty"`
+	TxBufferSamples int       `json:"tx_buffer_samples"`
+	TxBufferMs      float64   `json:"tx_buffer_ms"`
+	TxQueueDepth    int       `json:"tx_queue_depth"`
+	TxQueuePeak     int       `json:"tx_queue_peak,omitempty"`
 	PacketsSent     uint64    `json:"packets_sent"`
 	AudioFramesSent uint64    `json:"audio_frames_sent"`
 	KeepalivesSent  uint64    `json:"keepalives_sent"`
@@ -95,10 +101,12 @@ type UDPClient struct {
 	lastErr         string
 	onHostFlags     func(connected bool, flags uint8)
 
-	txCh   chan Frame
-	stopCh chan struct{}
-	wg     sync.WaitGroup
-	closed bool
+	txCh            chan Frame
+	txBufferSamples atomic.Int64
+	txQueuePeak     atomic.Int64
+	stopCh          chan struct{}
+	wg              sync.WaitGroup
+	closed          bool
 }
 
 // ComputeDigest computes the exact chan_voter.c crc32_bufs(challenge, password) digest.
@@ -200,6 +208,7 @@ func NewUDPClient(cfg config.VoterConfig, clock timing.Provider) (*UDPClient, er
 		txCh:            make(chan Frame, txQueueCapacity),
 		stopCh:          make(chan struct{}),
 	}
+	c.SetTxBufferSamples(cfg.TxBufferSamples)
 
 	c.wg.Add(3)
 	go c.rxLoop()
@@ -209,6 +218,18 @@ func NewUDPClient(cfg config.VoterConfig, clock timing.Provider) (*UDPClient, er
 	// Kick off initial CHAP authentication immediately.
 	_ = c.sendAuthPacket(0)
 	return c, nil
+}
+
+// SetTxBufferSamples updates the RTCM-style outbound audio buffer / delay in 8 kHz samples
+// (8 samples = 1 ms; clamped to [0, 6400]) live without dropping the voter connection.
+func (c *UDPClient) SetTxBufferSamples(samples int) {
+	if samples < 0 {
+		samples = 0
+	} else if samples > maxTxBufferSamples {
+		samples = maxTxBufferSamples
+	}
+	c.txBufferSamples.Store(int64(samples))
+	c.txQueuePeak.Store(0)
 }
 
 // SetHostFlagsCallback registers a callback invoked whenever connection state or host option
@@ -404,6 +425,9 @@ func (c *UDPClient) SendAudioFrame(frame Frame) error {
 		default:
 		}
 	}
+	if d := int64(len(c.txCh)); d > c.txQueuePeak.Load() {
+		c.txQueuePeak.Store(d)
+	}
 	return nil
 }
 
@@ -468,10 +492,15 @@ func (c *UDPClient) txLoop() {
 		case frame := <-c.txCh:
 			now := time.Now()
 			if nextSend.IsZero() || now.After(nextSend.Add(3*txFrameInterval)) {
-				// Start of a new talkspurt (or after idle gap): send immediately.
-				_ = c.writeAudioFrame(frame)
-				nextSend = now.Add(txFrameInterval)
-				continue
+				// Start of a new talkspurt (or after idle gap): apply RTCM-style TX buffer delay
+				// (8 samples = 1 ms => 125 us/sample) before draining at steady 20 ms cadence.
+				bufSamples := c.txBufferSamples.Load()
+				if bufSamples <= 0 {
+					_ = c.writeAudioFrame(frame)
+					nextSend = now.Add(txFrameInterval)
+					continue
+				}
+				nextSend = now.Add(time.Duration(bufSamples) * 125 * time.Microsecond)
 			}
 
 			wait := time.Until(nextSend)
@@ -797,6 +826,7 @@ func (c *UDPClient) keepaliveLoop() {
 func (c *UDPClient) Status() Status {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	bufSamples := int(c.txBufferSamples.Load())
 	return Status{
 		Enabled:         true,
 		RemoteAddr:      c.remoteAddr,
@@ -805,6 +835,10 @@ func (c *UDPClient) Status() Status {
 		HostVerified:    c.hostVerified,
 		HostFlags:       c.hostFlags,
 		DSCP:            c.dscp,
+		TxBufferSamples: bufSamples,
+		TxBufferMs:      float64(bufSamples) / 8.0,
+		TxQueueDepth:    len(c.txCh),
+		TxQueuePeak:     int(c.txQueuePeak.Load()),
 		PacketsSent:     c.packetsSent,
 		AudioFramesSent: c.audioFramesSent,
 		KeepalivesSent:  c.keepalivesSent,

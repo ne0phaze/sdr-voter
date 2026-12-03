@@ -111,6 +111,8 @@ timing_mode = "general_purpose"
 follow_host_flags = true
 # Outbound UDP QoS DSCP class (48 = CS6 Network Control / 0xC0 ToS; 0 disables)
 dscp = 48
+# RTCM-style outbound audio buffer / delay in 8 kHz samples (8 samples = 1 ms; 0..6400, e.g. 640 = 80 ms)
+tx_buffer_samples = 0
 # Optional static site coordinates for Payload Type 2 keep-alives (DDMM.MMH / DDDMM.MMH, e.g. "4807.04N", "01131.00E", "545.4")
 gps_lat = ""
 gps_lon = ""

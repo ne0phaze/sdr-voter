@@ -843,8 +843,8 @@ func (e *Engine) SetLiveGain(mode string, gainDB, maxGainDB float64) (config.Con
 
 // SetLiveAudioGain updates dsp.audio_gain live without restarting the SDR or dropping the voter link.
 func (e *Engine) SetLiveAudioGain(gain float64) (config.Config, error) {
-	if gain < 0.1 || gain > 4.0 {
-		return e.Config(), fmt.Errorf("audio_gain must be between 0.1 and 4.0 (got %.2f)", gain)
+	if gain < 0.05 || gain > 4.0 {
+		return e.Config(), fmt.Errorf("audio_gain must be between 0.05 and 4.0 (got %.2f)", gain)
 	}
 	gain = math.Round(gain*100.0) / 100.0
 
@@ -856,6 +856,24 @@ func (e *Engine) SetLiveAudioGain(gain float64) (config.Config, error) {
 
 	if pipe != nil {
 		pipe.SetAudioGain(gain)
+	}
+	return cfg, nil
+}
+
+// SetLiveVoterBuffer updates voter.tx_buffer_samples (0..6400 samples @ 8 kHz = 0..800 ms)
+// live without restarting the SDR or dropping the voter link.
+func (e *Engine) SetLiveVoterBuffer(samples int) (config.Config, error) {
+	if samples < 0 || samples > 6400 {
+		return e.Config(), fmt.Errorf("tx_buffer_samples must be between 0 and 6400 (got %d)", samples)
+	}
+	e.mu.Lock()
+	cli := e.voterCli
+	e.cfg.Voter.TxBufferSamples = samples
+	cfg := e.cfg
+	e.mu.Unlock()
+
+	if cli != nil {
+		cli.SetTxBufferSamples(samples)
 	}
 	return cfg, nil
 }

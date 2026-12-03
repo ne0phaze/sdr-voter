@@ -449,15 +449,19 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 	speechActive := false
 	if !p.gatedAudio {
 		outSamples = curFrame.samples
-		if curFrame.voicePeakHz > p.voicePeakHoldHz {
-			p.voicePeakHoldHz = curFrame.voicePeakHz
+		if res.Squelch.SquelchOpen {
+			if curFrame.voicePeakHz > p.voicePeakHoldHz {
+				p.voicePeakHoldHz = curFrame.voicePeakHz
+			} else {
+				p.voicePeakHoldHz = 0.93*p.voicePeakHoldHz + 0.07*curFrame.voicePeakHz
+			}
+			res.VoicePeakDevHz = p.voicePeakHoldHz
+			res.FreqOffsetHz = curFrame.freqOffHz
+			speechActive = true
 		} else {
-			p.voicePeakHoldHz = 0.93*p.voicePeakHoldHz + 0.07*curFrame.voicePeakHz
+			p.voicePeakHoldHz = 0
 		}
-		res.VoicePeakDevHz = p.voicePeakHoldHz
-		res.FreqOffsetHz = curFrame.freqOffHz
 		p.wasUnmuted = true
-		speechActive = true
 	} else {
 		allowAudio := res.Squelch.SquelchOpen && res.Squelch.RawClean && oldest.clean
 		if allowAudio {
@@ -505,17 +509,19 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 	res.AudioAGCGainDB = p.leveler.GainDB()
 
 	var audioPowSum float64
-	var outPeakNorm float64
+	var outMax, outMin float64
 	for i := 0; i < n8; i++ {
-		rawOut := outSamples[i]
-		if a := math.Abs(rawOut); a > outPeakNorm {
-			outPeakNorm = a
-		}
-		v := rawOut
+		v := outSamples[i]
 		if v > 1.0 {
 			v = 1.0
 		} else if v < -1.0 {
 			v = -1.0
+		}
+		if v > outMax {
+			outMax = v
+		}
+		if v < outMin {
+			outMin = v
 		}
 		audioPowSum += v * v
 		res.PCM16[i] = int16(math.Round(v * 32767.0))
@@ -524,7 +530,12 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 		p.outPeakHoldHz = 0
 	}
 	if speechActive {
-		curOutHz := outPeakNorm * p.cfgDSP.MaxDeviationHz
+		// Calibrate voter output deviation directly to the AllStarLink RX Voice Display standard
+		// (chan_simpleusb.c / chan_usbradio.c / RTCM Menu 97):
+		//   apeak = (amax - amin) / 2 in 16-bit PCM counts; 3.0 kHz = 6991/32767 (-13.4 dBFS peak).
+		const aslRef3kHzNorm = (32.0 / 75.0) * (16384.0 / 32767.0)
+		apeakNorm := (outMax - outMin) * 0.5
+		curOutHz := (apeakNorm / aslRef3kHzNorm) * 3000.0
 		if curOutHz > p.outPeakHoldHz {
 			p.outPeakHoldHz = curOutHz
 		} else {

@@ -1056,6 +1056,7 @@ func DiffConfigs(oldCfg, newCfg config.Config) string {
 	add("voter.general_purpose", oldCfg.Voter.GeneralPurpose, newCfg.Voter.GeneralPurpose)
 	add("voter.follow_host_flags", oldCfg.Voter.FollowHostFlags, newCfg.Voter.FollowHostFlags)
 	add("voter.dscp", oldCfg.Voter.DSCP, newCfg.Voter.DSCP)
+	add("voter.tx_buffer_samples", oldCfg.Voter.TxBufferSamples, newCfg.Voter.TxBufferSamples)
 	add("voter.gps_lat", oldCfg.Voter.GPSLat, newCfg.Voter.GPSLat)
 	add("voter.gps_lon", oldCfg.Voter.GPSLon, newCfg.Voter.GPSLon)
 	add("voter.gps_elev", oldCfg.Voter.GPSElev, newCfg.Voter.GPSElev)

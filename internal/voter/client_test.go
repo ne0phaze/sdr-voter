@@ -488,3 +488,90 @@ func TestUDPClientHostChallengeRotationResetsClock(t *testing.T) {
 		t.Fatalf("expected GeneralPurposeClock reset to 0 on re-auth (next seq=1), got %d", ts.FracOrSeq)
 	}
 }
+
+func TestUDPClientRTCMTxBufferDelaysTalkspurt(t *testing.T) {
+	srvAddr, err := net.ResolveUDPAddr("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	srvConn, err := net.ListenUDP("udp4", srvAddr)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer srvConn.Close()
+
+	const (
+		hostChallenge  = "777888999"
+		clientPassword = "secret"
+	)
+	expectedDigest := ComputeDigest(hostChallenge, clientPassword)
+
+	rxTimes := make(chan time.Time, 4)
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			_ = srvConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			n, peer, err := srvConn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if n < HeaderSize {
+				continue
+			}
+			ptype := binary.BigEndian.Uint16(buf[22:24])
+			digest := binary.BigEndian.Uint32(buf[18:22])
+			if ptype == PayloadAuthFlags && digest == 0 {
+				var resp [authPacketSize]byte
+				copy(resp[8:17], hostChallenge)
+				binary.BigEndian.PutUint16(resp[22:24], PayloadAuthFlags)
+				resp[24] = 0
+				_, _ = srvConn.WriteToUDP(resp[:], peer)
+				continue
+			}
+			if ptype == PayloadMulawRSSI && digest == expectedDigest {
+				rxTimes <- time.Now()
+			}
+		}
+	}()
+
+	// 800 samples @ 8 kHz = 100 ms RTCM-style outbound audio buffer delay.
+	cfg := config.VoterConfig{
+		Enabled:         true,
+		Host:            "127.0.0.1",
+		Port:            srvConn.LocalAddr().(*net.UDPAddr).Port,
+		ClientPassword:  clientPassword,
+		GeneralPurpose:  true,
+		TxBufferSamples: 800,
+	}
+	client, err := NewUDPClient(cfg, timing.NewGeneralPurposeClock())
+	if err != nil {
+		t.Fatalf("NewUDPClient: %v", err)
+	}
+	defer client.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !client.Status().Authenticated {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !client.Status().Authenticated {
+		t.Fatal("client did not authenticate")
+	}
+	if st := client.Status(); st.TxBufferSamples != 800 || st.TxBufferMs != 100.0 {
+		t.Fatalf("expected TxBufferSamples=800 (100ms), got %+v", st)
+	}
+
+	sentAt := time.Now()
+	var f Frame
+	f.RSSI = 180
+	_ = client.SendAudioFrame(f)
+
+	select {
+	case gotAt := <-rxTimes:
+		delay := gotAt.Sub(sentAt)
+		if delay < 80*time.Millisecond || delay > 300*time.Millisecond {
+			t.Fatalf("expected ~100 ms RTCM buffer delay for 800 samples, got %v", delay)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("timed out waiting for buffered audio frame")
+	}
+}

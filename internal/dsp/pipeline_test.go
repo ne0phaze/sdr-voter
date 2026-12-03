@@ -730,3 +730,32 @@ func TestHostAudioFlagsOverridePLFilter(t *testing.T) {
 		t.Fatalf("expected PL tone suppressed after ClearHostAudioFlags, got %.1f dBFS", frames2[len(frames2)-1].AudioRMSDBFS)
 	}
 }
+
+func TestOutPeakDevCalibratedToAllStarLink3kHzRef(t *testing.T) {
+	// Synthesize a 1 kHz FM tone at 2500 Hz RF deviation (0.50 normalized amplitude before audio_gain).
+	// Set audio_gain so post-gain 1 kHz tone peak = 6991/32767 = 0.21335 (AllStarLink 3.0 kHz alignment ref):
+	//   audio_gain = 0.21335 / 0.50 = 0.4267
+	// Expect OutPeakDevHz to report ~3000 Hz (+/- 250 Hz), matching chan_simpleusb / RTCM Menu 97.
+	cfg := config.Default()
+	cfg.SDR.SynthProfile = "steady"
+	cfg.SDR.SynthCTCSSHz = 100.0
+	cfg.SDR.SynthVoiceHz = 1000.0
+	cfg.SDR.SynthSNRDB = 35.0
+	cfg.DSP.MaxDeviationHz = 5000.0
+	cfg.DSP.Deemphasis = false
+	cfg.DSP.AudioGain = 0.4267
+	cfg.Squelch.Mode = "ctcss"
+	cfg.Squelch.CTCSSHz = 100.0
+
+	src := sdr.NewSynthSource(cfg.SDR, false)
+	p, err := dsp.NewPipeline(src.SampleRateHz(), cfg.DSP, cfg.Squelch, true)
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+	frames := runFrames(t, src, p, 40)
+	last := frames[len(frames)-1]
+	if math.Abs(last.OutPeakDevHz-3000.0) > 250.0 {
+		t.Fatalf("expected ASL-calibrated OutPeakDevHz ~3000 Hz (within +/-250 Hz), got %.1f Hz (RMS=%.1f dBFS)",
+			last.OutPeakDevHz, last.AudioRMSDBFS)
+	}
+}
