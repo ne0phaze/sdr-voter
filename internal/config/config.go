@@ -33,6 +33,7 @@ type SDRConfig struct {
 	PPM            int     `json:"ppm"`
 	DeviceIndex    int     `json:"device_index"`
 	RTLSDRBin      string  `json:"rtl_sdr_bin"`
+	LowLatencyUSB  bool    `json:"low_latency_usb"` // Linux/macOS: use direct rtl_sdr -b 16384 (~28-34 ms USB block vs 455-546 ms rtl_tcp)
 	RTLTCPAddr     string  `json:"rtl_tcp_addr"`
 	FilePath       string  `json:"file_path"`
 	FileFormat     string  `json:"file_format"`
@@ -121,6 +122,7 @@ func Default() Config {
 			PPM:            0,
 			DeviceIndex:    0,
 			RTLSDRBin:      "rtl_sdr",
+			LowLatencyUSB:  true,
 			RTLTCPAddr:     "127.0.0.1:1234",
 			FileFormat:     "cu8",
 			FileLoop:       true,
@@ -340,6 +342,7 @@ gain_max_db = %.1f
 ppm = %d
 device_index = %d
 rtl_sdr_bin = %q
+low_latency_usb = %t
 rtl_tcp_addr = %q
 file_path = %q
 file_format = %q
@@ -409,7 +412,7 @@ web_enabled = %t
 web_listen = %q
 `,
 		c.SDR.Backend, c.SDR.FrequencyHz, c.SDR.OffsetHz, c.SDR.SampleRateHz, c.SDR.GainMode, c.SDR.GainDB, c.SDR.GainMaxDB, c.SDR.PPM,
-		c.SDR.DeviceIndex, c.SDR.RTLSDRBin, c.SDR.RTLTCPAddr, c.SDR.FilePath, c.SDR.FileFormat, c.SDR.FileLoop,
+		c.SDR.DeviceIndex, c.SDR.RTLSDRBin, c.SDR.LowLatencyUSB, c.SDR.RTLTCPAddr, c.SDR.FilePath, c.SDR.FileFormat, c.SDR.FileLoop,
 		c.SDR.SynthProfile, c.SDR.SynthCTCSSHz, c.SDR.SynthVoiceHz, c.SDR.SynthSNRDB, c.SDR.SynthKeyOnSec, c.SDR.SynthKeyOffSec,
 		c.DSP.ChannelBWHz, c.DSP.MaxDeviationHz, c.DSP.Deemphasis, c.DSP.HighpassHz, c.DSP.AudioGain,
 		c.DSP.AudioAGC, c.DSP.TargetDevHz, c.DSP.AGCMaxBoostDB, c.DSP.AGCMaxCutDB,
@@ -487,6 +490,12 @@ func (c *Config) applyKey(section, key, raw string) error {
 				return err
 			}
 			c.SDR.RTLSDRBin = s
+		case "low_latency_usb":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.SDR.LowLatencyUSB = v
 		case "rtl_tcp_addr":
 			s, err := parseString(raw)
 			if err != nil {

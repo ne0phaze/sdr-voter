@@ -1034,6 +1034,7 @@ func DiffConfigs(oldCfg, newCfg config.Config) string {
 	add("sdr.gain_db", fmt.Sprintf("%.1f", oldCfg.SDR.GainDB), fmt.Sprintf("%.1f", newCfg.SDR.GainDB))
 	add("sdr.gain_max_db", fmt.Sprintf("%.1f", oldCfg.SDR.GainMaxDB), fmt.Sprintf("%.1f", newCfg.SDR.GainMaxDB))
 	add("sdr.ppm", oldCfg.SDR.PPM, newCfg.SDR.PPM)
+	add("sdr.low_latency_usb", oldCfg.SDR.LowLatencyUSB, newCfg.SDR.LowLatencyUSB)
 	add("dsp.deemphasis", oldCfg.DSP.Deemphasis, newCfg.DSP.Deemphasis)
 	add("dsp.audio_gain", fmt.Sprintf("%.2f", oldCfg.DSP.AudioGain), fmt.Sprintf("%.2f", newCfg.DSP.AudioGain))
 	add("dsp.audio_agc", oldCfg.DSP.AudioAGC, newCfg.DSP.AudioAGC)

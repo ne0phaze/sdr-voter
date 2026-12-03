@@ -30,6 +30,7 @@ type RTLSDRSource struct {
 	deviceIdx  int
 	sampleRate int
 	offsetHz   int
+	blockBytes int
 	cmd        *exec.Cmd
 	exited     <-chan error
 	closeOnce  sync.Once
@@ -56,14 +57,34 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
+// rtlSDRBlockSize chooses the lowest stable libusb transfer block (multiple of 16384 bytes)
+// for the configured sample rate (~16-34 ms per USB transfer instead of rtl_tcp's fixed 256 KB / 455-546 ms).
+func rtlSDRBlockSize(sampleRateHz int) int {
+	switch {
+	case sampleRateHz <= 320000:
+		return 16384 // 34.1 ms @ 240 kSPS, 28.4 ms @ 288 kSPS
+	case sampleRateHz <= 1200000:
+		return 32768 // 17.1 ms @ 960 kSPS, 15.5 ms @ 1056 kSPS
+	default:
+		return 65536 // 17.1 ms @ 1920 kSPS
+	}
+}
+
 func NewRTLSDRSource(ctx context.Context, cfg config.SDRConfig) (*RTLSDRSource, error) {
 	if runtime.GOOS == "windows" {
 		return newLoopbackRTLTCPSource(ctx, cfg)
 	}
-	// On Linux/macOS, prefer local loopback rtl_tcp when available so live runtime RF gain
-	// control (Smart Auto Gain & RF baseline calibration) works without restarting the dongle.
 	preferred := strings.TrimSpace(cfg.RTLSDRBin)
-	if preferred == "" || preferred == "rtl_sdr" || strings.HasSuffix(preferred, "/rtl_tcp") || preferred == "rtl_tcp" {
+	explicitTCP := preferred == "rtl_tcp" || strings.HasSuffix(preferred, "/rtl_tcp")
+	// On Linux/macOS, prefer direct low-latency `rtl_sdr -b 16384` (~28-34 ms USB blocks at 240-288 kSPS)
+	// when LowLatencyUSB is enabled and Smart Auto Gain (which requires rtl_tcp live gain) is not active.
+	if cfg.LowLatencyUSB && cfg.GainMode != "smart_auto" && !explicitTCP {
+		if _, err := resolveHelperBinary(preferred, "rtl_sdr"); err == nil {
+			return newPOSIXRTLSDRSource(ctx, cfg)
+		}
+	}
+	// Otherwise prefer local loopback rtl_tcp for live runtime RF gain control (Smart Auto Gain & calibration).
+	if preferred == "" || preferred == "rtl_sdr" || explicitTCP {
 		if _, err := resolveHelperBinary("", "rtl_tcp"); err == nil {
 			return newLoopbackRTLTCPSource(ctx, cfg)
 		}
@@ -84,15 +105,17 @@ func newPOSIXRTLSDRSource(ctx context.Context, cfg config.SDRConfig) (*RTLSDRSou
 		offsetHz = 0
 	}
 
+	blockSize := rtlSDRBlockSize(cfg.SampleRateHz)
 	args := []string{
 		"-d", strconv.Itoa(cfg.DeviceIndex),
 		"-f", strconv.FormatInt(tunedFreq, 10),
 		"-s", strconv.Itoa(cfg.SampleRateHz),
+		"-b", strconv.Itoa(blockSize),
 	}
 	if cfg.PPM != 0 {
 		args = append(args, "-p", strconv.Itoa(cfg.PPM))
 	}
-	if cfg.GainDB >= 0 {
+	if cfg.GainMode != "hw_agc" && cfg.GainDB >= 0 {
 		args = append(args, "-g", strconv.FormatFloat(cfg.GainDB, 'f', 1, 64))
 	}
 	args = append(args, "-")
@@ -117,9 +140,10 @@ func newPOSIXRTLSDRSource(ctx context.Context, cfg config.SDRConfig) (*RTLSDRSou
 		deviceIdx:  cfg.DeviceIndex,
 		sampleRate: cfg.SampleRateHz,
 		offsetHz:   offsetHz,
+		blockBytes: blockSize,
 		cmd:        cmd,
 		exited:     exited,
-		stdout:     bufio.NewReaderSize(pipe, 65536),
+		stdout:     bufio.NewReaderSize(pipe, blockSize),
 		stderr:     stderr,
 	}, nil
 }
@@ -284,7 +308,16 @@ func resolveHelperBinary(preferred string, defaults ...string) (string, error) {
 	return "", fmt.Errorf("not found in executable folder or PATH (looked for: %s)", strings.Join(candidates, ", "))
 }
 
-func (s *RTLSDRSource) Name() string        { return fmt.Sprintf("rtlsdr:#%d", s.deviceIdx) }
+func (s *RTLSDRSource) Name() string {
+	if s.tcpClient != nil {
+		return fmt.Sprintf("rtlsdr:#%d (rtl_tcp)", s.deviceIdx)
+	}
+	if s.blockBytes > 0 && s.sampleRate > 0 {
+		ms := int(float64(s.blockBytes) / float64(s.sampleRate*2) * 1000.0)
+		return fmt.Sprintf("rtlsdr:#%d (low-lat %dms)", s.deviceIdx, ms)
+	}
+	return fmt.Sprintf("rtlsdr:#%d", s.deviceIdx)
+}
 func (s *RTLSDRSource) SampleRateHz() int   { return s.sampleRate }
 func (s *RTLSDRSource) TuningOffsetHz() int { return s.offsetHz }
 

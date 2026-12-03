@@ -22,6 +22,8 @@ ppm = 0
 device_index = 0
 # Path to rtl_sdr executable (for backend = "rtlsdr")
 rtl_sdr_bin = "rtl_sdr"
+# Low-latency USB mode (Linux/macOS): uses direct rtl_sdr -b 16384 (~28-34 ms USB block @ 240-288 kSPS vs 455-546 ms rtl_tcp)
+low_latency_usb = true
 # Remote rtl_tcp server address (for backend = "rtl_tcp")
 rtl_tcp_addr = "127.0.0.1:1234"
 # IQ file replay settings (for backend = "file")

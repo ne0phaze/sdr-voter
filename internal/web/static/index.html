@@ -512,11 +512,13 @@
           </div>
 
           <div id="secRtlTcp" class="hidden"><label>rtl_tcp Server Address (host:port) <input id="rtlTcpAddr" type="text" placeholder="192.168.1.50:1234" /></label></div>
-          <div id="secRtlSdr" class="hidden">
+          <div id="secRtlSdr" class="hidden stack" style="gap:8px">
             <div class="grid2">
               <label>USB Device Index <input id="deviceIndex" type="number" min="0" value="0" /></label>
               <label>Helper Binary Override <input id="rtlSdrBin" type="text" placeholder="auto (bundled / PATH)" /></label>
             </div>
+            <label class="inline"><input id="lowLatencyUSB" type="checkbox" checked /> <strong>Low-Latency USB (direct <code>rtl_sdr -b 16KB</code>, ~28–34 ms @ 240–288 kSPS)</strong></label>
+            <div class="hint" style="margin-top:-4px;">Cuts USB block delay from ~455–546 ms (<code>rtl_tcp</code>) down to ~28–34 ms on Linux/macOS while keeping tight 240/288 kSPS RF selectivity. Uncheck to use <code>rtl_tcp</code> for live RF gain changes / Idle RF Baseline.</div>
           </div>
           <div id="secFile" class="grid2 hidden">
             <label>IQ File Path <input id="filePath" type="text" placeholder="capture.cu8" /></label>
@@ -988,6 +990,7 @@
     $('rtlTcpAddr').value = cfg.sdr.rtl_tcp_addr || '';
     $('deviceIndex').value = cfg.sdr.device_index || 0;
     $('rtlSdrBin').value = cfg.sdr.rtl_sdr_bin || 'rtl_sdr';
+    $('lowLatencyUSB').checked = cfg.sdr.low_latency_usb !== false;
     $('filePath').value = cfg.sdr.file_path || '';
     $('fileFormat').value = cfg.sdr.file_format || 'cu8';
     $('synthProfile').value = cfg.sdr.synth_profile || 'keyed_tone';
@@ -1040,6 +1043,7 @@
     cfg.sdr.rtl_tcp_addr = $('rtlTcpAddr').value.trim();
     cfg.sdr.device_index = parseInt($('deviceIndex').value, 10) || 0;
     cfg.sdr.rtl_sdr_bin = $('rtlSdrBin').value.trim() || 'rtl_sdr';
+    cfg.sdr.low_latency_usb = $('lowLatencyUSB').checked;
     cfg.sdr.file_path = $('filePath').value.trim();
     cfg.sdr.file_format = $('fileFormat').value;
     cfg.sdr.synth_profile = $('synthProfile').value;
