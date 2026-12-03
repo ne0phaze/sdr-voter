@@ -65,24 +65,30 @@ type Session struct {
 
 // AuditEvent records visits, logins, blocks, user management, and config changes.
 type AuditEvent struct {
-	Timestamp time.Time `json:"timestamp"`
-	Type      string    `json:"type"` // visit, login_ok, login_fail, logout, ip_blocked, ip_unblocked, vuln_probe, config_changed, gain_changed, receiver_started, receiver_stopped, user_created, user_deleted, password_changed, defaults_reset, repeater_tx
-	IP        string    `json:"ip"`
-	User      string    `json:"user,omitempty"`
-	Method    string    `json:"method,omitempty"`
-	Path      string    `json:"path,omitempty"`
-	UserAgent string    `json:"user_agent,omitempty"`
-	Details   string    `json:"details,omitempty"`
+	Timestamp   time.Time `json:"timestamp"`
+	Type        string    `json:"type"` // visit, login_ok, login_fail, logout, ip_blocked, ip_unblocked, vuln_probe, config_changed, gain_changed, receiver_started, receiver_stopped, user_created, user_deleted, password_changed, defaults_reset, repeater_tx
+	IP          string    `json:"ip"`
+	CountryCode string    `json:"country_code,omitempty"`
+	Country     string    `json:"country,omitempty"`
+	ISP         string    `json:"isp,omitempty"`
+	User        string    `json:"user,omitempty"`
+	Method      string    `json:"method,omitempty"`
+	Path        string    `json:"path,omitempty"`
+	UserAgent   string    `json:"user_agent,omitempty"`
+	Details     string    `json:"details,omitempty"`
 }
 
 // IPBan tracks an automatically or manually blocked IP address.
 type IPBan struct {
-	IP         string    `json:"ip"`
-	Reason     string    `json:"reason"`
-	BlockedAt  time.Time `json:"blocked_at"`
-	ExpiresAt  time.Time `json:"expires_at"`
-	OffenseNum int       `json:"offense_num"`
-	LastPath   string    `json:"last_path,omitempty"`
+	IP          string    `json:"ip"`
+	CountryCode string    `json:"country_code,omitempty"`
+	Country     string    `json:"country,omitempty"`
+	ISP         string    `json:"isp,omitempty"`
+	Reason      string    `json:"reason"`
+	BlockedAt   time.Time `json:"blocked_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	OffenseNum  int       `json:"offense_num"`
+	LastPath    string    `json:"last_path,omitempty"`
 }
 
 type ipActivity struct {
@@ -111,6 +117,7 @@ type SecurityManager struct {
 	auditRing      []AuditEvent
 	auditMaxSizeKB int
 	requireAuth    bool
+	geo            *GeoIPLookup
 }
 
 // AuditStats summarizes on-disk audit log size and configured cap.
@@ -136,6 +143,7 @@ func NewSecurityManager(dataDir string) (*SecurityManager, error) {
 		auditMaxSizeKB: defaultAuditMaxSizeKB,
 		requireAuth:    true,
 		setupToken:     randomHex(12),
+		geo:            NewGeoIPLookup(),
 	}
 	if dataDir != "" {
 		if err := os.MkdirAll(dataDir, 0o755); err != nil {
@@ -232,6 +240,39 @@ func (sm *SecurityManager) loadAuditTail() error {
 	return nil
 }
 
+// backfillGeo retroactively enriches in-memory audit events and active bans when an async GeoIP lookup finishes.
+func (sm *SecurityManager) backfillGeo(ip string, info GeoInfo) {
+	if ip == "" || (info.CountryCode == "" && info.Country == "" && info.ISP == "") {
+		return
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	for i := range sm.auditRing {
+		if sm.auditRing[i].IP == ip {
+			if sm.auditRing[i].CountryCode == "" && info.CountryCode != "" {
+				sm.auditRing[i].CountryCode = info.CountryCode
+			}
+			if sm.auditRing[i].Country == "" && info.Country != "" {
+				sm.auditRing[i].Country = info.Country
+			}
+			if sm.auditRing[i].ISP == "" && info.ISP != "" {
+				sm.auditRing[i].ISP = info.ISP
+			}
+		}
+	}
+	if ban, ok := sm.bans[ip]; ok {
+		if ban.CountryCode == "" && info.CountryCode != "" {
+			ban.CountryCode = info.CountryCode
+		}
+		if ban.Country == "" && info.Country != "" {
+			ban.Country = info.Country
+		}
+		if ban.ISP == "" && info.ISP != "" {
+			ban.ISP = info.ISP
+		}
+	}
+}
+
 // LogAudit appends a structured event to the in-memory ring and persistent audit.jsonl file.
 func (sm *SecurityManager) LogAudit(ev AuditEvent) {
 	if ev.Timestamp.IsZero() {
@@ -239,6 +280,18 @@ func (sm *SecurityManager) LogAudit(ev AuditEvent) {
 	}
 	if len(ev.UserAgent) > 140 {
 		ev.UserAgent = ev.UserAgent[:140]
+	}
+	if sm.geo != nil && ev.IP != "" && (ev.CountryCode == "" || ev.ISP == "") {
+		info := sm.geo.ResolveAsync(ev.IP, ev.CountryCode, sm.backfillGeo)
+		if ev.CountryCode == "" {
+			ev.CountryCode = info.CountryCode
+		}
+		if ev.Country == "" {
+			ev.Country = info.Country
+		}
+		if ev.ISP == "" {
+			ev.ISP = info.ISP
+		}
 	}
 	sm.mu.Lock()
 	if len(sm.auditRing) >= maxAuditEntries {
@@ -364,6 +417,18 @@ func (sm *SecurityManager) ClearAuditLog(actor, ip string) error {
 		User:      actor,
 		Details:   fmt.Sprintf("Logs cleared by %s from %s", actor, ip),
 	}
+	if sm.geo != nil && ip != "" {
+		info := sm.geo.ResolveAsync(ip, "", sm.backfillGeo)
+		if info.CountryCode != "" {
+			ev.CountryCode = info.CountryCode
+		}
+		if info.Country != "" {
+			ev.Country = info.Country
+		}
+		if info.ISP != "" {
+			ev.ISP = info.ISP
+		}
+	}
 
 	sm.mu.Lock()
 	sm.auditRing = append(sm.auditRing[:0], ev)
@@ -426,16 +491,34 @@ func (sm *SecurityManager) trimAuditFileLocked(path string, maxBytes int64) {
 	}
 }
 
-// AuditEvents returns recent audit events newest-first.
+// AuditEvents returns recent audit events newest-first, overlaying cached GeoIP/ISP labels
+// and queueing background enrichment for any uncached public IPs loaded from history.
 func (sm *SecurityManager) AuditEvents(limit int) []AuditEvent {
 	sm.mu.RLock()
-	defer sm.mu.RUnlock()
 	if limit <= 0 || limit > len(sm.auditRing) {
 		limit = len(sm.auditRing)
 	}
 	out := make([]AuditEvent, 0, limit)
 	for i := len(sm.auditRing) - 1; i >= 0 && len(out) < limit; i-- {
 		out = append(out, sm.auditRing[i])
+	}
+	sm.mu.RUnlock()
+
+	if sm.geo != nil {
+		for i := range out {
+			if out[i].IP != "" && (out[i].CountryCode == "" || out[i].ISP == "") {
+				info := sm.geo.ResolveAsync(out[i].IP, out[i].CountryCode, sm.backfillGeo)
+				if out[i].CountryCode == "" {
+					out[i].CountryCode = info.CountryCode
+				}
+				if out[i].Country == "" {
+					out[i].Country = info.Country
+				}
+				if out[i].ISP == "" {
+					out[i].ISP = info.ISP
+				}
+			}
+		}
 	}
 	return out
 }
@@ -719,7 +802,7 @@ func (sm *SecurityManager) CheckRequest(r *http.Request) (blocked bool, reason s
 		ban := sm.blockIPLocked(ip, probeReason, r.URL.Path, now)
 		sm.mu.Unlock()
 		sm.LogAudit(AuditEvent{
-			Timestamp: now, Type: "vuln_probe", IP: ip,
+			Timestamp: now, Type: "vuln_probe", IP: ip, CountryCode: ClientCountryHint(r),
 			Method: r.Method, Path: pathAndQuery, UserAgent: ua,
 			Details: fmt.Sprintf("Auto-blocked (%s): %s", time.Until(ban.ExpiresAt).Round(time.Second), probeReason),
 		})
@@ -736,7 +819,7 @@ func (sm *SecurityManager) CheckRequest(r *http.Request) (blocked bool, reason s
 			ban := sm.blockIPLocked(ip, "Automated request flooding (>60 reqs in 10s)", r.URL.Path, now)
 			sm.mu.Unlock()
 			sm.LogAudit(AuditEvent{
-				Timestamp: now, Type: "ip_blocked", IP: ip,
+				Timestamp: now, Type: "ip_blocked", IP: ip, CountryCode: ClientCountryHint(r),
 				Method: r.Method, Path: r.URL.Path, UserAgent: ua,
 				Details: ban.Reason,
 			})
@@ -774,7 +857,7 @@ func (sm *SecurityManager) RecordNotFound(r *http.Request) {
 
 	if ban != nil {
 		sm.LogAudit(AuditEvent{
-			Timestamp: now, Type: "ip_blocked", IP: ip,
+			Timestamp: now, Type: "ip_blocked", IP: ip, CountryCode: ClientCountryHint(r),
 			Method: r.Method, Path: r.URL.Path, UserAgent: r.UserAgent(),
 			Details: ban.Reason,
 		})
@@ -794,7 +877,7 @@ func (sm *SecurityManager) RecordPageVisit(r *http.Request, user string) {
 	sm.mu.Unlock()
 	if shouldLog {
 		sm.LogAudit(AuditEvent{
-			Timestamp: now, Type: "visit", IP: ip, User: user,
+			Timestamp: now, Type: "visit", IP: ip, CountryCode: ClientCountryHint(r), User: user,
 			Method: r.Method, Path: r.URL.Path, UserAgent: r.UserAgent(),
 			Details: "Visited Web Console",
 		})
@@ -838,7 +921,6 @@ func (sm *SecurityManager) blockIPLocked(ip, reason, path string, now time.Time)
 func (sm *SecurityManager) ListBans() []IPBan {
 	now := time.Now().UTC()
 	sm.mu.Lock()
-	defer sm.mu.Unlock()
 	out := make([]IPBan, 0, len(sm.bans))
 	for ip, b := range sm.bans {
 		if now.After(b.ExpiresAt) {
@@ -846,6 +928,24 @@ func (sm *SecurityManager) ListBans() []IPBan {
 			continue
 		}
 		out = append(out, *b)
+	}
+	sm.mu.Unlock()
+
+	if sm.geo != nil {
+		for i := range out {
+			if out[i].IP != "" && (out[i].CountryCode == "" || out[i].ISP == "") {
+				info := sm.geo.ResolveAsync(out[i].IP, out[i].CountryCode, sm.backfillGeo)
+				if out[i].CountryCode == "" {
+					out[i].CountryCode = info.CountryCode
+				}
+				if out[i].Country == "" {
+					out[i].Country = info.Country
+				}
+				if out[i].ISP == "" {
+					out[i].ISP = info.ISP
+				}
+			}
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].BlockedAt.After(out[j].BlockedAt) })
 	return out
@@ -965,6 +1065,19 @@ func isTrustedProxyIP(ipStr string) bool {
 		}
 	}
 	return false
+}
+
+// ClientCountryHint returns a trusted proxy country hint (e.g. Cloudflare CF-IPCountry)
+// when the immediate peer is a trusted proxy, or "" otherwise.
+func ClientCountryHint(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if !isTrustedProxyIP(host) {
+		return ""
+	}
+	return normalizeCountryCode(r.Header.Get("CF-IPCountry"))
 }
 
 // ClientIP extracts the real remote client IP address cleanly.

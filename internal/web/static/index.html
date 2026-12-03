@@ -261,7 +261,7 @@
 <header>
   <div class="brand">
     <h1>sdr-voter</h1>
-    <span id="hdrVersion">loading...</span>
+    <span id="hdrVersion" class="hidden"></span>
   </div>
   <div class="status-pills">
     <span class="pill" id="pillRun"><span class="dot"></span><span id="txtRun">STOPPED</span></span>
@@ -749,7 +749,7 @@
         <div id="netInfoLine" class="hint" style="margin-top:0;margin-bottom:8px;font-family:var(--mono);"></div>
         <div class="table-wrap" style="max-height:260px;overflow-y:auto;">
           <table>
-            <thead><tr><th>IP</th><th>Reason</th><th>Expires</th><th>Action</th></tr></thead>
+            <thead><tr><th>IP / Geo &amp; ISP</th><th>Reason</th><th>Expires</th><th>Action</th></tr></thead>
             <tbody id="tblBans"></tbody>
           </table>
         </div>
@@ -760,7 +760,7 @@
       <h2>
         <span>Audit Log <span id="auditSizeBadge" style="font-size:0.74rem;color:var(--muted);font-weight:500;"></span></span>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-          <input id="auditFilter" type="text" placeholder="Filter user, IP, event..." style="width:185px;min-height:30px;padding:4px 8px;font-size:0.78rem;" />
+          <input id="auditFilter" type="text" placeholder="Filter user, IP, country, ISP..." style="width:205px;min-height:30px;padding:4px 8px;font-size:0.78rem;" />
           <input id="auditMaxKB" type="number" min="0" step="1" value="2048" title="Maximum audit.jsonl disk size in KB (0 = unlimited, auto-trims when exceeded)" style="width:104px;min-height:30px;padding:4px 7px;font-size:0.78rem;" />
           <button id="btnSaveAuditLimit" type="button" style="padding:4px 9px;min-height:30px;font-size:0.76rem;">Set Max KB</button>
           <a class="btn primary" href="/api/admin/audit.jsonl" style="padding:4px 9px;min-height:30px;font-size:0.76rem;">Download JSONL</a>
@@ -769,7 +769,7 @@
       </h2>
       <div class="table-wrap" style="max-height:380px;overflow-y:auto;">
         <table>
-          <thead><tr><th>Time (UTC)</th><th>Event</th><th>User</th><th>IP</th><th>Details</th></tr></thead>
+          <thead><tr><th>Time (UTC)</th><th>Event</th><th>User</th><th>IP / Geo &amp; ISP</th><th>Details</th></tr></thead>
           <tbody id="tblAudit"></tbody>
         </table>
       </div>
@@ -1180,7 +1180,13 @@
   }
 
   function updateTelemetryCommon(st) {
-    $('hdrVersion').textContent = `${st.version} (${st.os}/${st.arch})`;
+    if (auth.authenticated && st.version) {
+      $('hdrVersion').textContent = `${st.version} (${st.os}/${st.arch})`;
+      $('hdrVersion').classList.remove('hidden');
+    } else {
+      $('hdrVersion').textContent = '';
+      $('hdrVersion').classList.add('hidden');
+    }
     $('pillRun').className = 'pill ' + (st.running ? 'on' : '');
     $('txtRun').textContent = st.running ? 'RUNNING' : 'STOPPED';
 
@@ -1544,7 +1550,14 @@
       if (nR.ok) {
         const n = await nR.json();
         const hdrs = [n.cf_connecting_ip && `CF:${n.cf_connecting_ip}`, n.x_real_ip && `XRI:${n.x_real_ip}`, n.x_forwarded_for && `XFF:${n.x_forwarded_for}`].filter(Boolean).join(' | ');
-        $('netInfoLine').textContent = `Client IP: ${n.detected_client_ip} (peer: ${n.remote_addr}, proxy=${n.trusted_proxy ? 'yes' : 'no'}${hdrs ? ', ' + hdrs : ''})`;
+        const geoTag = [n.country_code && `[${n.country_code}]`, n.isp].filter(Boolean).join(' ');
+        $('netInfoLine').textContent = `Client IP: ${n.detected_client_ip}${geoTag ? ' ' + geoTag : ''} (peer: ${n.remote_addr}, proxy=${n.trusted_proxy ? 'yes' : 'no'}${hdrs ? ', ' + hdrs : ''})`;
+      }
+      // If any audit/ban row has a public IP whose async GeoIP lookup is still in flight, do one quiet follow-up refresh.
+      const needsGeo = auditCache.some(e => e.ip && !e.isp);
+      if (needsGeo && !loadAdminData._geoRetryScheduled) {
+        loadAdminData._geoRetryScheduled = true;
+        setTimeout(() => { loadAdminData._geoRetryScheduled = false; if (activeTab === 'admin') loadAdminData(); }, 1200);
       }
     } catch (e) { showError('Admin load error: ' + String(e)); }
   }
@@ -1570,20 +1583,50 @@
     }
   }
 
+  function buildIPGeoCell(ip, cc, country, isp) {
+    const td = document.createElement('td');
+    const ipDiv = document.createElement('div');
+    ipDiv.textContent = ip || '';
+    td.appendChild(ipDiv);
+    if (cc || isp) {
+      const sub = document.createElement('div');
+      sub.style.cssText = 'font-size:0.69rem;color:var(--muted);margin-top:2px;display:flex;align-items:center;gap:4px;flex-wrap:wrap;';
+      if (cc) {
+        const b = document.createElement('span');
+        b.className = 'badge b-info';
+        b.style.cssText = 'font-size:0.63rem;padding:1px 4px;';
+        b.textContent = cc;
+        if (country) b.title = country;
+        sub.appendChild(b);
+      }
+      if (isp) {
+        const sp = document.createElement('span');
+        sp.textContent = isp;
+        sub.appendChild(sp);
+      }
+      td.appendChild(sub);
+    }
+    return td;
+  }
+
   function renderBans(bans) {
     const tb = $('tblBans'); tb.innerHTML = '';
     if (!bans.length) { tb.innerHTML = '<tr><td colspan="4" style="color:var(--muted)">No IPs currently blocked.</td></tr>'; return; }
     for (const b of bans) {
       const tr = document.createElement('tr');
       const exp = b.expires_at ? b.expires_at.replace('T', ' ').slice(0, 19) : '';
-      tr.innerHTML = `<td>${b.ip}</td><td>${b.reason}</td><td>${exp}</td><td></td>`;
+      const td1 = buildIPGeoCell(b.ip, b.country_code, b.country, b.isp);
+      const td2 = document.createElement('td'); td2.textContent = b.reason || '';
+      const td3 = document.createElement('td'); td3.textContent = exp;
+      const td4 = document.createElement('td');
       const btn = document.createElement('button'); btn.type = 'button';
       btn.style.cssText = 'padding:3px 8px;min-height:26px;font-size:0.72rem;'; btn.textContent = 'Unblock';
       btn.addEventListener('click', async () => {
         const resp = await fetch('/api/admin/bans/unblock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: b.ip }) });
         if (resp.ok) renderBans((await resp.json()).bans || []);
       });
-      tr.lastElementChild.appendChild(btn);
+      td4.appendChild(btn);
+      tr.append(td1, td2, td3, td4);
       tb.appendChild(tr);
     }
   }
@@ -1599,7 +1642,7 @@
   function renderAudit() {
     const q = ($('auditFilter').value || '').toLowerCase().trim();
     const tb = $('tblAudit'); tb.innerHTML = '';
-    const rows = q ? auditCache.filter(e => `${e.type} ${e.user || ''} ${e.ip} ${e.details || ''} ${e.path || ''}`.toLowerCase().includes(q)) : auditCache;
+    const rows = q ? auditCache.filter(e => `${e.type} ${e.user || ''} ${e.ip} ${e.country_code || ''} ${e.country || ''} ${e.isp || ''} ${e.details || ''} ${e.path || ''}`.toLowerCase().includes(q)) : auditCache;
     if (!rows.length) { tb.innerHTML = '<tr><td colspan="5" style="color:var(--muted)">No audit events match.</td></tr>'; return; }
     for (const ev of rows) {
       const tr = document.createElement('tr');
@@ -1610,7 +1653,7 @@
       const td1 = document.createElement('td'); td1.textContent = ts;
       const td2 = document.createElement('td'); td2.innerHTML = `<span class="badge ${cls}">${ev.type}</span>`;
       const td3 = document.createElement('td'); td3.textContent = ev.user || 'public';
-      const td4 = document.createElement('td'); td4.textContent = ev.ip || '';
+      const td4 = buildIPGeoCell(ev.ip, ev.country_code, ev.country, ev.isp);
       const td5 = document.createElement('td'); td5.textContent = ev.details || ev.path || '';
       tr.append(td1, td2, td3, td4, td5);
       tb.appendChild(tr);

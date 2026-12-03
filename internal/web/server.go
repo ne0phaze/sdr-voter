@@ -200,13 +200,14 @@ func (s *Server) audit(r *http.Request, evType, details string) {
 	}
 	user, _, ip := s.currentActor(r)
 	s.sec.LogAudit(AuditEvent{
-		Type:      evType,
-		IP:        ip,
-		User:      user,
-		Method:    r.Method,
-		Path:      r.URL.Path,
-		UserAgent: r.UserAgent(),
-		Details:   details,
+		Type:        evType,
+		IP:          ip,
+		CountryCode: ClientCountryHint(r),
+		User:        user,
+		Method:      r.Method,
+		Path:        r.URL.Path,
+		UserAgent:   r.UserAgent(),
+		Details:     details,
 	})
 }
 
@@ -272,7 +273,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 // PublicState is served on the unprotected dashboard: live signal stats + SDR waterfall ONLY.
-// Never includes config secrets, passwords, internal voter host/IPs, or control endpoints.
+// Never includes software version, OS/arch, config secrets, passwords, internal voter host/IPs, or control endpoints.
 type PublicVoterSummary struct {
 	Enabled         bool   `json:"enabled"`
 	Authenticated   bool   `json:"authenticated"`
@@ -280,9 +281,6 @@ type PublicVoterSummary struct {
 }
 
 type PublicState struct {
-	Version      string             `json:"version"`
-	OS           string             `json:"os"`
-	Arch         string             `json:"arch"`
 	Running      bool               `json:"running"`
 	FrequencyHz  int64              `json:"frequency_hz"`
 	CTCSSHz      float64            `json:"ctcss_hz"`
@@ -296,9 +294,6 @@ func (s *Server) buildPublicState() PublicState {
 	st := s.engine.State()
 	cfg := s.engine.Config()
 	return PublicState{
-		Version:     st.Version,
-		OS:          st.OS,
-		Arch:        st.Arch,
 		Running:     st.Running,
 		FrequencyHz: cfg.SDR.FrequencyHz,
 		CTCSSHz:     cfg.Squelch.CTCSSHz,
@@ -695,8 +690,16 @@ func (s *Server) handleAdminNetInfo(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		host = r.RemoteAddr
 	}
+	ip := ClientIP(r)
+	var geo GeoInfo
+	if s.sec != nil && s.sec.geo != nil {
+		geo = s.sec.geo.ResolveAsync(ip, ClientCountryHint(r), s.sec.backfillGeo)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"detected_client_ip": ClientIP(r),
+		"detected_client_ip": ip,
+		"country_code":       geo.CountryCode,
+		"country":            geo.Country,
+		"isp":                geo.ISP,
 		"remote_addr":        host,
 		"trusted_proxy":      isTrustedProxyIP(host),
 		"cf_connecting_ip":   r.Header.Get("CF-Connecting-IP"),
