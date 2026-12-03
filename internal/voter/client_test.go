@@ -45,6 +45,18 @@ func TestUDPClientCHAPHandshakeAndAudioStream(t *testing.T) {
 			ptype := binary.BigEndian.Uint16(buf[22:24])
 
 			if ptype == PayloadAuthFlags && digest == 0 {
+				// Real AllStarLink chan_voter always sends flags == 0 on its initial
+				// challenge packet before identifying the client by its digest.
+				var resp [authPacketSize]byte
+				copy(resp[8:17], hostChallenge)
+				binary.BigEndian.PutUint32(resp[18:22], ComputeDigest(clientChallenge, hostPassword))
+				binary.BigEndian.PutUint16(resp[22:24], PayloadAuthFlags)
+				resp[24] = 0
+				_, _ = srvConn.WriteToUDP(resp[:], peer)
+				continue
+			}
+			if ptype == PayloadAuthFlags && digest == expectedClientDigest {
+				// Follow-up auth/config packet with populated host flags.
 				var resp [authPacketSize]byte
 				copy(resp[8:17], hostChallenge)
 				binary.BigEndian.PutUint32(resp[18:22], ComputeDigest(clientChallenge, hostPassword))
@@ -244,16 +256,24 @@ func TestUDPClientPingResponderAndType2KeepaliveWithGPS(t *testing.T) {
 			hostDig := ComputeDigest(cliChall, hostPassword)
 
 			if ptype == PayloadAuthFlags && digest == 0 {
+				// Initial host challenge packet carries flags == 0 in real chan_voter.
 				var resp [authPacketSize]byte
 				copy(resp[8:17], hostChallenge)
 				binary.BigEndian.PutUint32(resp[18:22], hostDig)
 				binary.BigEndian.PutUint16(resp[22:24], PayloadAuthFlags)
-				resp[24] = FlagGeneralPurpose | FlagFlatAudio
+				resp[24] = 0
 				_, _ = srvConn.WriteToUDP(resp[:], peer)
 				continue
 			}
 			if ptype == PayloadAuthFlags && digest == expectedClientDigest && !pingSent {
 				pingSent = true
+				// Send follow-up auth/config packet with real host flags (as chan_voter does).
+				var ack [authPacketSize]byte
+				copy(ack[8:17], hostChallenge)
+				binary.BigEndian.PutUint32(ack[18:22], hostDig)
+				binary.BigEndian.PutUint16(ack[22:24], PayloadAuthFlags)
+				ack[24] = FlagGeneralPurpose | FlagFlatAudio
+				_, _ = srvConn.WriteToUDP(ack[:], peer)
 				// Send a Payload Type 5 PING packet to the authenticated client.
 				payload := []byte("voter-ping-test-payload-12345")
 				pkt := make([]byte, HeaderSize+len(payload))
@@ -312,14 +332,19 @@ func TestUDPClientPingResponderAndType2KeepaliveWithGPS(t *testing.T) {
 		}
 	})
 
-	select {
-	case fl := <-flagCh:
-		flagEvents = append(flagEvents, fl)
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for host flags callback")
-	}
-	if len(flagEvents) == 0 || flagEvents[0]&FlagFlatAudio == 0 {
-		t.Fatalf("expected FlagFlatAudio propagated via callback, got %v", flagEvents)
+	// Wait for the follow-up auth/config packet carrying FlagFlatAudio (after initial flags == 0).
+	flagDeadline := time.After(2 * time.Second)
+	gotFlatAudio := false
+	for !gotFlatAudio {
+		select {
+		case fl := <-flagCh:
+			flagEvents = append(flagEvents, fl)
+			if fl&FlagFlatAudio != 0 {
+				gotFlatAudio = true
+			}
+		case <-flagDeadline:
+			t.Fatalf("timed out waiting for FlagFlatAudio via callback, got %v", flagEvents)
+		}
 	}
 
 	select {

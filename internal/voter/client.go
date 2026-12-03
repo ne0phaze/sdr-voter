@@ -588,11 +588,12 @@ func (c *UDPClient) rxLoop() {
 				c.authenticated = false
 				c.lastErr = "host password digest mismatch"
 				resetClock = true
-			} else if c.cfg.GeneralPurpose && (hostFlags&FlagGeneralPurpose == 0) {
-				c.authenticated = false
-				c.lastErr = "host rejected general-purpose mode"
-				resetClock = true
 			} else {
+				// Note: AllStarLink chan_voter always sets authpacket.flags = 0 on its initial
+				// challenge packet (before it has received the client's digest to identify the
+				// client in voter.conf), and only sends populated host flags (including FLAG_MIX
+				// / FlagGeneralPurpose and audio options) in the follow-up auth-ack packet after
+				// receiving our authenticated Payload Type 0 response. Do not reject flags == 0.
 				c.hostChallenge = hostChallenge
 				c.clientDigest = ComputeDigest(hostChallenge, c.cfg.ClientPassword)
 				if !c.authenticated {
