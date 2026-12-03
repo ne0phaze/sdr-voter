@@ -1,22 +1,22 @@
 # `sdr-voter`
 
-> **⚠️ Early Development Notice (Alpha / Beta):** `sdr-voter` is currently in early active development and intended for **testing and experimentation only**. Features, configuration defaults, and behavior may change between builds, and **your mileage may vary (YMMV)** depending on your SDR hardware, RF environment, and AllStarLink host setup. Please test thoroughly on the bench before relying on it for production repeater links.
+> **⚠️ Early Development Notice (Alpha / Beta):** `sdr-voter` is currently in early active development and intended for **testing and experimentation only**. Features, configuration defaults, and behavior may change between builds, and performance may vary depending on your SDR hardware, RF environment, and AllStarLink host configuration. Please test thoroughly on the bench before deploying on production repeater links.
 
 Software-defined AllStarLink (`chan_voter`) receiver and voter platform written in pure Go (`CGO_ENABLED=0`, `-trimpath`) for portable single-binary deployment across Linux (`amd64`, `arm64`, `armhf`) and **Windows (`amd64`)**.
 
 ## Key Features
 
 - **Responsive Web Console with Public Waterfall & Password-Protected Admin Portal:**
-  - **Public Read-Only View:** Live VOTER RSSI (`0–255`), Carrier Power, FM Quieting ("squaly"), CTCSS/PL detection, sparkline, and **128-bin real-time SDR RF Spectrum & Scrolling Waterfall** — safe to expose publicly with zero access to settings or credentials.
-  - **Password-Protected Operator & Admin Console:** Salted PBKDF2-HMAC-SHA256 multi-user accounts (`admin` / `operator`), `HttpOnly`/`SameSite=Strict` sessions, **automatic IP blocking** against rapid login pounding, brute-force attacks, 404 directory scanning, and common vulnerability scanners, plus a **persistent Audit Log** tracking visits, logins, blocks, and exact setting diffs.
-  - **4 Color Schemes** (Midnight SDR, Green Phosphor, Amber Shack, Daylight Clean) and a built-in **Operator Manual** inside the protected console.
+  - **Public Read-Only View:** Live VOTER RSSI (`0–255`), ASL-calibrated Audio Deviation Meter (`0–5 kHz`), Carrier Power, FM Noise Quieting, CTCSS/PL detection, sparkline, and **128-bin real-time SDR RF Spectrum & Scrolling Waterfall** with adjustable noise floor, vertical scale (sliders & scroll wheel), sweep rate (`2–25 fps`), and draggable spectrum/waterfall layout split — safe to expose publicly with zero access to settings, credentials, software version, or host OS/architecture.
+  - **Password-Protected Operator & Admin Console:** Salted PBKDF2-HMAC-SHA256 multi-user accounts (`admin` / `operator`), `HttpOnly`/`SameSite=Strict` sessions, trusted reverse proxy / Cloudflare real-IP extraction, **automatic IP blocking** against automated login rate abuse, credential brute-force attacks, 404 directory enumeration, excessive request rates, and vulnerability scanners, plus a **persistent Audit Log** with configurable disk retention, exact configuration diffs, and automatic **Country & ISP** IP labeling.
+  - **4 Color Schemes** (Midnight SDR, Green Phosphor, Amber Monochrome, Daylight Clean) and a built-in **Operator Manual** inside the protected console.
   - **Offline 21,000+ Repeater Directory & Custom Presets:** Search AllStarLink + HearHam repeaters by callsign, AllStar Node #, city, state, band, frequency, or PL tone, and save any repeater as a persistent **Quick Preset** (`Voter RX Input` or `Monitor Output`).
-  - **Automatic Config Persistence & Diagnostics:** Auto-saves `sdr-voter.toml`, supports one-click TOML Import/Export, live browser audio monitor, WAV & raw `.cu8` IQ capture, Auto-Record, Send Over Repeater, and Auto-Parrot test mode.
+  - **Automatic Config Persistence & Diagnostics:** Auto-saves `sdr-voter.toml`, supports one-click TOML Import/Export, live audio gain & RTCM buffer tuning, browser audio monitor, WAV & raw `.cu8` IQ capture, Auto-Record, Send Over Repeater, Auto-Parrot test mode, and Diagnostic JSON bundles.
 - **AllStarLink `chan_voter` UDP RX Client:**
-  - CHAP CRC-32 authentication handshake, General-Purpose mode (`0x0020`), NAT keep-alives, 20 ms TX frame pacing, and guaranteed closing `RSSI=0` COR drop on unkey/stop/error.
-- **Pluggable SDR Backends & Clean NBFM DSP:**
-  - `rtlsdr` (local USB via loopback `rtl_tcp` with live gain control), `rtl_tcp`, `file` (`.cu8`/`.cf32`), and `synth`.
-  - Automatic **`+53 kHz` hardware offset tuning** + digital NCO down-conversion (eliminates 0 Hz DC/LO spikes and ADC-clipping harmonic buzz), multi-stage FIR decimation, **80 ms Squelch-Tail Eliminator (STE)**, 50-tone CTCSS Goertzel detector, CTCSS voice notch + 300 Hz HPF + optional 750 µs de-emphasis, and experimental Voice Audio AGC / FM Deviation Meter.
+  - CHAP CRC-32 authentication handshake, General-Purpose mode (`0x0020`), Host Option Flag following (`FlatAudio`, `NoSubAudibleHPF`, `SendAudioAlways`), alternate failover host, UDP QoS DSCP (`CS6` default), RTCM-style TX buffer (`0–6400` samples @ 8 kHz), optional static site GPS coordinates, NAT keep-alives, 20 ms TX frame pacing, and guaranteed closing `RSSI=0` COR drop on unkey/stop/error.
+- **Pluggable SDR Backends & NBFM DSP:**
+  - `rtlsdr` (local SDR hardware with on-demand device discovery and **Low-Latency USB** `rtl_sdr -b 16KB` streaming, ~28–34 ms @ 240–288 kSPS, plus loopback `rtl_tcp` mode), `rtl_tcp`, `file` (`.cu8`/`.cf32`), and `synth`.
+  - Automatic **`+53 kHz` hardware IF offset tuning** + digital NCO down-conversion (eliminates 0 Hz DC/LO spikes and ADC clipping distortion products), multi-stage FIR decimation, 6th-order out-of-band noise detector, **80 ms Squelch-Tail Eliminator (STE)**, Fast Unkey, BEW RSSI Hold, `linear_db` / `rtcm_compat` voting curves, 50-tone CTCSS Goertzel detector + voice notch, 300 Hz HPF, optional matched pole-zero 750 µs de-emphasis, ASL-calibrated FM Deviation Meter, and experimental Voice Audio AGC.
 
 ## Installation (Linux & Windows)
 
@@ -81,7 +81,7 @@ sdr-voter --backend rtl_tcp --rtl-tcp 192.0.2.50:1234 --freq 146340000 --ctcss 1
 make build
 make test
 make cross-all
-make package VERSION=v0.3.7
+make package VERSION=v0.3.7.1
 ```
 
 ## Credits, Data Licenses & Acknowledgments

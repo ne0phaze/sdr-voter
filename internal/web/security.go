@@ -643,18 +643,18 @@ func toPublicUser(u *UserAccount) PublicUser {
 	}
 }
 
-// Authenticate verifies username/password, enforces rapid-pounding/brute-force auto-blocking,
+// Authenticate verifies username/password, enforces login rate-limiting and brute-force auto-blocking,
 // and returns a fresh Session on success.
 func (sm *SecurityManager) Authenticate(ip, ua, username, password string) (*Session, error) {
 	now := time.Now().UTC()
 
-	// Check rapid-pounding (non-human speed: >= 3 attempts in 2 seconds) BEFORE hashing!
+	// Check login rate abuse (automated burst: >= 3 attempts in 2 seconds) BEFORE hashing.
 	sm.mu.Lock()
 	act := sm.getActivityLocked(ip)
 	act.loginAttempts = pruneTimes(act.loginAttempts, now.Add(-2*time.Second))
 	act.loginAttempts = append(act.loginAttempts, now)
 	if len(act.loginAttempts) >= 3 {
-		ban := sm.blockIPLocked(ip, "Non-human rapid login pounding (>=3 attempts in 2s)", "/api/auth/login", now)
+		ban := sm.blockIPLocked(ip, "Automated login rate limit exceeded (>=3 attempts in 2s)", "/api/auth/login", now)
 		sm.mu.Unlock()
 		sm.LogAudit(AuditEvent{
 			Timestamp: now, Type: "ip_blocked", IP: ip, User: username,
@@ -809,14 +809,14 @@ func (sm *SecurityManager) CheckRequest(r *http.Request) (blocked bool, reason s
 		return true, probeReason
 	}
 
-	// 3. Abnormal rapid non-SSE request flood (> 60 requests in 10 seconds -> likely automated scanner/fuzzer)
+	// 3. Excessive non-SSE request rate (> 60 requests in 10 seconds -> likely automated scanner/fuzzer)
 	if !strings.HasSuffix(r.URL.Path, "/events") && r.URL.Path != "/api/audio.pcm" {
 		sm.mu.Lock()
 		act := sm.getActivityLocked(ip)
 		act.apiHits = pruneTimes(act.apiHits, now.Add(-10*time.Second))
 		act.apiHits = append(act.apiHits, now)
 		if len(act.apiHits) > 60 {
-			ban := sm.blockIPLocked(ip, "Automated request flooding (>60 reqs in 10s)", r.URL.Path, now)
+			ban := sm.blockIPLocked(ip, "Automated request rate limit exceeded (>60 reqs in 10s)", r.URL.Path, now)
 			sm.mu.Unlock()
 			sm.LogAudit(AuditEvent{
 				Timestamp: now, Type: "ip_blocked", IP: ip, CountryCode: ClientCountryHint(r),

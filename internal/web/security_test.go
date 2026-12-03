@@ -132,7 +132,7 @@ func TestWebSecurityAuthAccountsVulnScannerAutoBlockAndAuditLog(t *testing.T) {
 	}
 	followResp.Body.Close()
 
-	// 6. Rapid non-human login pounding (>=3 attempts in <2s) from another IP gets auto-blocked!
+	// 6. Automated high-rate login attempts (>=3 attempts in <2s) from another IP gets auto-blocked.
 	for i := 0; i < 3; i++ {
 		lr, _ := http.NewRequest(http.MethodPost, baseURL+"/api/auth/login",
 			strings.NewReader(`{"username":"admin","password":"wrong-password"}`))
@@ -145,7 +145,7 @@ func TestWebSecurityAuthAccountsVulnScannerAutoBlockAndAuditLog(t *testing.T) {
 	checkBanReq.Header.Set("X-Forwarded-For", "198.51.100.77")
 	checkBanResp, _ := http.DefaultClient.Do(checkBanReq)
 	if checkBanResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected rapid-pounding IP 198.51.100.77 to be auto-blocked (403), got %d", checkBanResp.StatusCode)
+		t.Fatalf("expected high-rate login IP 198.51.100.77 to be auto-blocked (403), got %d", checkBanResp.StatusCode)
 	}
 	checkBanResp.Body.Close()
 

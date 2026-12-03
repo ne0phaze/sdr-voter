@@ -270,7 +270,7 @@ func ResolveAutoConfigPath() (loadPath string, savePath string) {
 }
 
 // ResetTuningDefaults resets RF gain, IQ sample rate, DSP/audio, and squelch thresholds
-// back to proven out-of-the-box manual defaults while preserving backend, frequency,
+// back to standard default manual RF/audio/squelch settings while preserving backend, frequency,
 // PL tone, squelch mode, and AllStarLink voter settings.
 func ResetTuningDefaults(c Config) Config {
 	def := Default()

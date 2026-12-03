@@ -8,7 +8,7 @@ import (
 	"github.com/ne0phaze/sdr-voter/internal/sdr"
 )
 
-// RFBaseline summarizes a site RF environment survey used to anchor RF gain on noisy hilltop sites.
+// RFBaseline summarizes a site RF environment survey used to anchor RF gain on high-RF multi-transmitter sites.
 type RFBaseline struct {
 	CalibratedAt     time.Time `json:"calibrated_at"`
 	RecommendedGain  float64   `json:"recommended_gain_db"`
@@ -37,9 +37,9 @@ type LiveSignalCalibration struct {
 	Notes                string    `json:"notes"`
 }
 
-// SmartGainController manages live RTL-SDR hardware RF gain with gentle anti-clip attack
-// and reliable hilltop recovery so weak distant stations (e.g. 5W HT 25 miles away) keep
-// full sensitivity while nearby strong signals are prevented from saturating the 8-bit ADC.
+// SmartGainController manages live RTL-SDR hardware RF gain with anti-clipping attack
+// and controlled post-overload recovery so weak distant stations (e.g. 5W portable at 25 miles)
+// maintain sensitivity while nearby strong signals are prevented from saturating the 8-bit ADC.
 type SmartGainController struct {
 	mu            sync.Mutex
 	mode          string // "smart_auto", "manual", "hw_agc"
@@ -173,8 +173,8 @@ func (g *SmartGainController) Update(now time.Time, adcClipPct, widebandDBFS, ca
 	}
 	g.clipFrames = 0
 
-	// Reliable non-pumping recovery when squelch is closed and ADC has clean headroom.
-	// Uses -10 dBFS wideband threshold (rather than -22 dBFS) so busy hilltop sites can
+	// Controlled non-pumping recovery when squelch is closed and ADC has clean headroom.
+	// Uses -10 dBFS wideband threshold (rather than -22 dBFS) so high-RF repeater sites can
 	// smoothly return to weak-signal baseline gain (e.g. 36.4–40.2 dB) after a local TX clears.
 	if !squelchOpen && adcClipPct == 0 && widebandDBFS < -10.0 && carrierDBFS < -10.0 {
 		if g.cleanSince.IsZero() {
@@ -197,16 +197,16 @@ func (g *SmartGainController) Update(now time.Time, adcClipPct, widebandDBFS, ca
 
 func classifyRFEnvironment(recGainDB, widebandDBFS, maxClip float64) (label, notes string) {
 	if recGainDB <= 0.0 && (maxClip >= 0.05 || widebandDBFS > -12.0) {
-		return "Extreme RF Site", fmt.Sprintf("0 dB minimum gain still sees %.1f dBFS wideband (%.1f%% clip) — add a 2m bandpass cavity/filter or inline 10 dB attenuator.", widebandDBFS, maxClip)
+		return "Overloaded RF Environment", fmt.Sprintf("0 dB minimum gain still measures %.1f dBFS wideband (%.1f%% ADC clip) — add an inline bandpass cavity/filter or 10 dB attenuator.", widebandDBFS, maxClip)
 	}
 	switch {
 	case recGainDB <= 8.7:
-		return "Very Loud RF Site", "High ambient RF — low baseline gain protects against intermod/desense; Smart Auto will guard strong local TX."
+		return "High Ambient RF Environment", "High ambient RF level — low baseline gain reduces intermodulation and receiver desensing; Smart Auto protects against nearby transmitters."
 	case recGainDB <= 19.7:
-		return "Loud RF Site", "Strong ambient RF environment — baseline set with ~15 dB headroom below ADC clipping."
+		return "Elevated Ambient RF Environment", "Strong ambient RF level — baseline set with ~15 dB headroom below ADC clipping."
 	case recGainDB <= 29.7:
-		return "Moderate RF Environment", "Clean baseline with solid headroom; Smart Auto will step down automatically on nearby strong signals."
+		return "Moderate RF Environment", "Clean baseline with adequate ADC headroom; Smart Auto will step down automatically on nearby strong signals."
 	default:
-		return "Quiet RF Environment", "Low ambient RF noise — high sensitivity baseline with 0% ADC clipping."
+		return "Low-Noise RF Environment", "Low ambient RF noise — high sensitivity baseline with 0% ADC clipping."
 	}
 }

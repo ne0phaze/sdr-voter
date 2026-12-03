@@ -6,9 +6,9 @@
 backend = "synth"
 # Center receive frequency in Hz (e.g. 2m 146.520 MHz = 146520000, 70cm 446.000 MHz = 446000000)
 frequency_hz = 146520000
-# Hardware IF offset tuning in Hz (default 53000; avoids 0 Hz DC spike & ADC-clipping harmonic buzz)
+# Hardware IF offset tuning in Hz (default 53000; avoids 0 Hz DC/LO spike & ADC clipping distortion products)
 offset_hz = 53000
-# IQ sample rate in Hz (multiple of 48000; 240000 recommended default for tight R820T IF selectivity + low USB latency)
+# IQ sample rate in Hz (multiple of 48000; 240000 recommended default for narrow R820T IF selectivity + low USB latency)
 sample_rate_hz = 240000
 # RF gain mode: "manual" (recommended default), "smart_auto", or "hw_agc"
 gain_mode = "manual"
@@ -55,7 +55,7 @@ audio_agc = false
 target_dev_hz = 2500.0
 # Maximum makeup boost in dB for weak/under-deviated stations (0 to 18)
 agc_max_boost_db = 6.0
-# Maximum cut in dB for loud/over-deviated stations (0 to 20)
+# Maximum attenuation in dB for high-deviation / over-modulated stations (0 to 20)
 agc_max_cut_db = 10.0
 
 [squelch]
@@ -84,7 +84,7 @@ noise_ref_auto = true
 fast_unkey = true
 # Minimum recent quieting (dB) required for instant-unkey closure
 fast_unkey_min_db = 16.0
-# Speech-gated RSSI hold (clean-room Baseband Examination Window): "off", "normal", or "sensitive"
+# Speech-gated RSSI hold (Baseband Examination Window): "off", "normal", or "sensitive"
 rssi_bew_mode = "normal"
 # RSSI mapping curve: "linear_db" or "rtcm_compat" (piecewise linear+log for mixed RTCM voting)
 rssi_curve = "linear_db"
@@ -97,7 +97,7 @@ output_path = ""
 gated = true
 
 [voter]
-# AllStarLink chan_voter UDP client (implemented in Milestone 3)
+# AllStarLink chan_voter UDP client
 enabled = false
 host = "127.0.0.1"
 port = 1667
@@ -123,7 +123,7 @@ gps_elev = ""
 [telemetry]
 # Live CLI telemetry update interval in milliseconds
 print_interval_ms = 250
-# In-memory telemetry history ring buffer (frames) for diagnostics & future web UI
+# In-memory telemetry history ring buffer (frames) for diagnostics & web UI
 ring_buffer_size = 600
 # Embedded real-time Web GUI (0.0.0.0:8080 allows local + LAN + Tailscale access; use 127.0.0.1:8080 for local only)
 web_enabled = true

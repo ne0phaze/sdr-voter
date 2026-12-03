@@ -287,7 +287,7 @@
     <select id="themeSelect" aria-label="Color Theme" style="width:auto;min-height:34px;padding:4px 8px;font-size:0.78rem;">
       <option value="midnight">Theme: Midnight SDR</option>
       <option value="phosphor">Theme: Green Phosphor</option>
-      <option value="amber">Theme: Amber Shack</option>
+      <option value="amber">Theme: Amber Monochrome</option>
       <option value="daylight">Theme: Daylight Clean</option>
     </select>
     <span id="authUserBadge" class="pill hidden"></span>
@@ -361,7 +361,7 @@
 
     <div class="stack">
       <section class="card">
-        <h2>Live Signal &amp; Squaly Monitor</h2>
+        <h2>Live Signal &amp; Quieting Monitor</h2>
         <div class="meter-box">
           <div class="meter-head">
             <span style="font-size:0.78rem;color:var(--muted);text-transform:uppercase;">VOTER RSSI (0–255)</span>
@@ -408,7 +408,7 @@
 
         <div class="metrics">
           <div class="metric"><div class="k">Carrier Power</div><div class="v" id="valCarrier">-- dBFS</div></div>
-          <div class="metric"><div class="k">FM Quieting (Squaly)</div><div class="v" id="valQuiet">-- dB</div></div>
+          <div class="metric"><div class="k">FM Noise Quieting</div><div class="v" id="valQuiet">-- dB</div></div>
           <div class="metric"><div class="k">Detected PL / CTCSS</div><div class="v" id="valCTCSS">---</div></div>
           <div class="metric"><div class="k">Audio RMS (8 kHz)</div><div class="v" id="valAudio">-- dBFS</div></div>
           <div class="metric"><div class="k">Wideband IQ / Gain</div><div class="v" id="valWideband">-- dBFS @ -- dB</div></div>
@@ -640,7 +640,7 @@
         <div class="stack" style="gap:10px">
           <label class="inline"><input id="voterEnabled" type="checkbox" /> <strong>Stream decoded audio + RSSI to AllStarLink chan_voter</strong></label>
           <div id="voterDisabledHint" class="hint hidden" style="color:var(--warn)">Voter streaming is unchecked — check above and click <strong>Apply &amp; Start Receiver</strong>.</div>
-          <div id="synthVoterWarn" class="hint hidden" style="color:#fecaca;background:#450a0a;border:1px solid #991b1b;padding:8px 10px;border-radius:6px;"><strong>WARNING:</strong> SDR Backend is Synthetic Bench Generator — switch Section 2 to Local RTL-SDR before enabling Voter streaming!</div>
+          <div id="synthVoterWarn" class="hint hidden" style="color:#fecaca;background:#450a0a;border:1px solid #991b1b;padding:8px 10px;border-radius:6px;"><strong>WARNING:</strong> SDR Backend is Synthetic Bench Generator — switch Section 2 to Local SDR Hardware or Remote rtl_tcp before enabling Voter streaming.</div>
           <div class="grid2">
             <label>Voter Server Host / IP <input id="voterHost" type="text" placeholder="127.0.0.1" /></label>
             <label>Voter UDP Port (ASL3: 1667) <input id="voterPort" type="number" value="1667" /></label>
@@ -781,48 +781,53 @@
     <section class="card manual-prose">
       <h2>&#128214; sdr-voter Operator &amp; Tuning Manual</h2>
 
-      <h3>1. Repeater Finder &amp; Custom Presets</h3>
+      <h3>1. Live RF Spectrum, Waterfall &amp; Display Controls</h3>
       <ul>
-        <li>Search the built-in 21,000+ offline repeater directory by <strong>Callsign</strong>, <strong>AllStar Node #</strong>, <strong>City</strong>, <strong>Frequency</strong>, or <strong>PL Tone</strong>, and narrow by State, Band, or <em>AllStarLink nodes only</em>.</li>
-        <li>Click <strong>Voter RX (In)</strong> to tune to the repeater's <em>input</em> frequency for remote AllStarLink voting, or <strong>Monitor (Out)</strong> to listen to the repeater downlink on the bench.</li>
+        <li><strong>Scale &amp; Noise Floor:</strong> Adjust the <strong>Floor</strong> (<code>-110</code> to <code>-30 dB</code>, default <code>-72 dB</code>) and <strong>Scale</strong> (<code>20</code> to <code>100 dB</code>, default <code>65 dB</code>) sliders, or click <strong>Auto</strong> to place the display floor just below the current channel baseline. Use the mouse <strong>scroll wheel</strong> over either canvas to adjust vertical scale, and <strong>Shift + scroll wheel</strong> to shift the noise floor.</li>
+        <li><strong>Sweep Rate:</strong> Use the <strong>Sweep</strong> selector to pace live spectrum and waterfall updates between <code>Slow (2 fps)</code> and <code>Ultra (25 fps)</code> (default <code>Normal, 10 fps</code>) according to network bandwidth and client CPU load.</li>
+        <li><strong>Spectrum / Waterfall Layout:</strong> Drag the horizontal divider bar between the spectrum trace and scrolling waterfall — or choose a preset from the <strong>Layout</strong> selector (<code>35/65</code>, <code>50/50</code>, <code>65/35</code>, <code>80/20</code>, or <code>Spectrum Only</code>) — to trade waterfall history depth for live spectrum viewing height. All display preferences are saved per browser.</li>
+      </ul>
+
+      <h3>2. Repeater Directory &amp; Custom Presets</h3>
+      <ul>
+        <li>Search the bundled 21,000+ offline repeater directory by <strong>Callsign</strong>, <strong>AllStar Node #</strong>, <strong>City</strong>, <strong>Frequency</strong>, or <strong>PL Tone</strong>, and filter by State, Band, or <em>AllStarLink nodes only</em>.</li>
+        <li>Click <strong>Voter RX (In)</strong> to tune to the repeater's <em>input</em> frequency for remote AllStarLink voting, or <strong>Monitor (Out)</strong> to monitor the repeater downlink.</li>
         <li>Click <strong>&#9733; Preset</strong> on any repeater to save it permanently into your <strong>Saved / Quick Preset</strong> dropdown (stored in <code>presets.json</code> alongside <code>sdr-voter.toml</code>).</li>
       </ul>
 
-      <h3>2. RF Gain, Sample Rate &amp; High-RF Hilltop Filtering</h3>
+      <h3>3. SDR Hardware, Sample Rate, RF Gain &amp; High-RF Site Filtering</h3>
       <ul>
-        <li><strong>Manual Fixed Gain</strong> (default <code>35.0 dB</code>) provides the most predictable weak-signal sensitivity on remote repeater sites. Watch <em>Wideband IQ</em> and the <em>ADC CLIP</em> badge: lower manual gain if nearby transmitters cause ADC clipping.</li>
-        <li><strong>Sample Rate &amp; Low-Latency USB:</strong> <code>240000 Hz</code> (240 kSPS) with <strong>Low-Latency USB</strong> (<code>rtl_sdr -b 16KB</code>, ~34 ms USB block) is the recommended default for tight R820T analog IF selectivity and fast COR/audio response on 2m/70cm sites.</li>
-        <li><strong>Bandpass Filtering:</strong> On multi-transmitter mountain or tower sites, placing an inline 2m (144–148 MHz) or 70cm bandpass filter/cavity ahead of the RTL-SDR dramatically lowers out-of-band RF energy and prevents receiver desense.</li>
-        <li><strong>Hardware Offset Tuning:</strong> <code>sdr-voter</code> automatically tunes the RTL-SDR +53 kHz off-center and digitally mixes back to baseband to eliminate the 0 Hz DC spike and ADC-clipping harmonic buzz.</li>
+        <li><strong>On-Demand SDR Device Discovery:</strong> Selecting or opening the <strong>SDR Device</strong> dropdown scans attached local SDR hardware on demand (indicated by the <code>Scanning...</code> / <code>Scanned HH:MM:SS</code> status badge) without interrupting an active receiver stream.</li>
+        <li><strong>Sample Rate &amp; Low-Latency USB:</strong> <code>240000 Hz</code> (240 kSPS) with <strong>Low-Latency USB</strong> (<code>rtl_sdr -b 16KB</code>, ~28–34 ms USB block latency on Linux/macOS vs ~455–546 ms via <code>rtl_tcp</code>) is the recommended default for narrow R820T analog IF selectivity and fast COR/audio response on 2m/70cm sites. Uncheck <em>Low-Latency USB</em> to use loopback <code>rtl_tcp</code> when live RF gain adjustments or Idle RF Baseline sweeps are required.</li>
+        <li><strong>Manual Fixed Gain:</strong> Default <code>35.0 dB</code> provides predictable weak-signal sensitivity on remote repeater sites. Monitor <em>Wideband IQ</em> and the <em>ADC CLIP</em> indicator; reduce manual gain if adjacent transmitters drive the ADC into clipping.</li>
+        <li><strong>RF Bandpass Filtering:</strong> At multi-transmitter repeater sites, installing an inline 2m (144–148 MHz) or 70cm bandpass filter/cavity ahead of the SDR reduces out-of-band RF energy, intermodulation products, and receiver desensing.</li>
+        <li><strong>Hardware IF Offset Tuning:</strong> <code>sdr-voter</code> automatically tunes the SDR +53 kHz off-center and digitally mixes back to baseband to eliminate the 0 Hz DC/LO spike and ADC clipping distortion products.</li>
       </ul>
 
-      <h3>3. Audio Conditioning, Squelch &amp; Reset Defaults</h3>
+      <h3>4. Audio Conditioning, Squelch &amp; Reset Defaults</h3>
       <ul>
-        <li><strong>FM De-emphasis:</strong> Leave <em>Apply 750 &mu;s FM De-emphasis</em> <strong>unchecked</strong> (flat discriminator audio) for most AllStarLink repeater controllers; enable it if your audio sounds overly bright or tinny.</li>
-        <li><strong>Squelch Thresholds:</strong> Default <code>Quieting Open = 6.0 dB</code>, <code>Close = 3.5 dB</code>, and <code>Carrier Open = -65 dBFS</code> allow weak distant handhelds to open cleanly while CTCSS + FM noise quieting reject idle noise.</li>
-        <li><strong>Squelch-Tail Eliminator (STE):</strong> Buffers 80 ms of lookahead audio so unkey noise bursts are muted before reaching AllStarLink.</li>
-        <li><strong>Reset RF / Audio / Squelch Defaults:</strong> Restores proven out-of-the-box manual RF, audio, and squelch settings immediately while preserving your frequency, PL tone, and AllStarLink voter credentials.</li>
+        <li><strong>FM De-emphasis:</strong> Leave <em>750 &mu;s FM De-emphasis</em> <strong>unchecked</strong> (flat discriminator audio) for most AllStarLink repeater controllers; enable it (matched pole-zero 750 &mu;s filter) if high-frequency pre-emphasis is audible on your link.</li>
+        <li><strong>Squelch Thresholds &amp; 6th-Order Noise Detector:</strong> Default <code>Quieting Open = 6.0 dB</code>, <code>Close = 3.5 dB</code>, and <code>Carrier Open = -65 dBFS</code> allow weak portable signals to open cleanly while CTCSS + 6th-order out-of-band FM noise quieting reject idle receiver noise.</li>
+        <li><strong>Fast Unkey &amp; Squelch-Tail Eliminator (STE):</strong> An 80 ms audio lookahead buffer mutes unkey noise bursts before reaching AllStarLink. <em>Fast Unkey</em> provides immediate COR drop when strong signals (above <code>Fast Unkey Min</code>, default <code>16.0 dB</code>) unkey cleanly while retaining full <code>Hang / Tail</code> protection for weak mobile signals.</li>
+        <li><strong>BEW RSSI Hold &amp; RSSI Voting Curve:</strong> <em>Baseband Examination Window (BEW)</em> holds RSSI steady during high-deviation voice peaks so speech modulation does not depress reported RSSI. Select <code>Linear dB</code> for all-SDR deployments or <code>RTCM Hybrid Compat</code> when voting alongside hardware RTCM receivers.</li>
+        <li><strong>Reset RF / Audio / Squelch Defaults:</strong> Restores standard default manual RF (<code>240 kSPS</code>, <code>35.0 dB</code>, Low-Latency USB), audio (<code>0.80x</code>, flat), and squelch parameters while preserving your frequency, PL tone, and AllStarLink voter credentials.</li>
       </ul>
 
-      <h3>4. AllStarLink chan_voter Configuration</h3>
+      <h3>5. AllStarLink chan_voter Configuration, Deviation Meter &amp; RTCM Buffer</h3>
       <ul>
-        <li>Enable Voter streaming only when using a real RF backend (<code>rtlsdr</code> or <code>rtl_tcp</code>) — never with the synthetic bench generator on a live repeater.</li>
-        <li>Standard UDP ports: <code>1667</code> for AllStarLink 3 (ASL3), <code>667</code> for legacy ASL2. Leave <em>General-Purpose Mode (0x0020)</em> checked unless using a GPS-disciplined RTCM clock.</li>
+        <li><strong>Voter Client Operation:</strong> Enable Voter streaming only with a real RF backend (<code>rtlsdr</code> or <code>rtl_tcp</code>) — never with the synthetic generator on a live repeater. Standard UDP ports are <code>1667</code> (AllStarLink 3) and <code>667</code> (legacy ASL2). Leave <em>General-Purpose (0x0020)</em> checked for non-GPS-disciplined operation; hardware GPS/1PPS time-synchronized multi-site simulcast/voting is not yet implemented.</li>
+        <li><strong>Failover, Host Flags, QoS &amp; Site Metadata:</strong> Configure an optional <em>Alt Failover Host/Port</em> for automatic peer failover, <em>Follow Host Flags</em> to honor host Payload Type 0 audio options (<code>FlatAudio</code>, <code>NoSubAudibleHPF</code>, <code>SendAudioAlways</code>), <em>UDP QoS DSCP</em> (default <code>48</code> / CS6), and optional static <em>Site GPS Coordinates</em> for Payload Type 2 keep-alives.</li>
+        <li><strong>Voter Audio Deviation Meter (0–5 kHz ASL) &amp; Live Audio Gain:</strong> Calibrated to the AllStarLink RX Voice Display standard (<code>chan_simpleusb</code> / <code>chan_usbradio</code> / RTCM Menu 97, where <code>3.0 kHz = -13.4 dBFS</code> peak) alongside live output Speech RMS in <code>dBFS</code> (ASL Node 55553 nominal range: <code>-32 to -25 dBFS</code>). Signed-in operators can adjust <strong>Live Audio Gain</strong> directly below the meter (or via <em>Apply Audio Live</em> in Section 2) without restarting the receiver or dropping the voter link.</li>
+        <li><strong>RTCM TX Buffer (<code>tx_buffer_samples</code>):</strong> Mirrors RTCM Menu 7 (<code>8 samples = 1 ms</code>, <code>0–6400</code> samples = <code>0–800 ms</code>) to configure outbound audio delay and absorb USB or network jitter; adjustable live via <em>Apply Buffer Live</em>.</li>
+        <li><strong>Live Monitoring, Capture &amp; Experimental Tools (&#129514; Exp):</strong> Section 4 provides real-time browser audio monitoring, WAV and raw <code>.cu8</code> IQ recording, Auto-Record TX, Repeater Echo / Auto-Parrot testing, TOML Import/Export, and Diagnostic JSON bundles. Check <strong>&#129514; Exp</strong> in the top-right status bar to reveal experimental <strong>Voice Audio AGC &amp; Soft Limiter</strong> and <strong>Idle RF Baseline / Live Signal Test</strong> calibration tools.</li>
       </ul>
 
-      <h3>5. Voter Deviation Meter, RTCM Buffer &amp; Experimental Tools (&#129514; Exp Toggle)</h3>
+      <h3>6. Security, Visitor Privacy, Reverse Proxies &amp; GeoIP Audit Logging</h3>
       <ul>
-        <li><strong>Voter Audio Deviation Meter (0–5 kHz ASL, Always Visible):</strong> Calibrated to the AllStarLink RX Voice Display standard (<code>chan_simpleusb</code> / <code>chan_usbradio</code> / RTCM Menu 97, where <code>3.0 kHz = -13.4 dBFS</code> peak) alongside live output Speech RMS in <code>dBFS</code> (ASL Node 55553 Normal range: <code>-32 to -25 dBFS</code>). Signed-in operators can adjust <strong>Live Audio Gain</strong> right below the meter (or via <em>Apply Audio Live</em> in Section 2) without restarting the receiver or dropping the voter link.</li>
-        <li><strong>RTCM TX Buffer (<code>tx_buffer_samples</code>):</strong> Mirrors RTCM Menu 7 (<code>8 samples = 1 ms</code>, <code>0–6400</code> samples = <code>0–800 ms</code>) to dial in outbound audio delay and absorb USB/network burst jitter; adjustable live via <em>Apply Buffer Live</em>.</li>
-        <li><strong>Squelch &amp; Voter Enhancements:</strong> Configure <em>Fast Unkey</em>, <em>BEW RSSI Hold</em>, <em>RSSI Voting Curve</em> (<code>rtcm_compat</code> for mixed hardware RTCM systems), <em>Alt Failover Host</em>, <em>Follow Host Flags</em>, <em>UDP DSCP QoS</em>, and optional static site GPS coordinates directly in Tab 2.</li>
-        <li><strong>Experimental Tools (&#129514; Exp):</strong> After signing in, check <strong>&#129514; Exp</strong> in the top-right status pill bar (next to <code>VOTER AUTH</code>) to reveal <strong>Voice Audio AGC &amp; Soft Limiter</strong> (default OFF) and <strong>Idle RF Baseline / Live Signal Test</strong> sweeps.</li>
-      </ul>
-
-      <h3>6. Internet Security, Reverse Proxies &amp; Audit Logging</h3>
-      <ul>
-        <li><strong>Public vs. Protected Views:</strong> Unauthenticated visitors can only view the read-only Live Signal Monitor and SDR Waterfall. All configuration, live audio, repeater TX, user accounts, and audit logs require authentication.</li>
-        <li><strong>HTTPS Reverse Proxy:</strong> If exposing the console on the public internet, terminate TLS in front of <code>127.0.0.1:8080</code> using Caddy, Nginx + Let's Encrypt, or Cloudflare Tunnel. <code>sdr-voter</code> automatically sets <code>Secure</code> cookies over HTTPS and reads <code>X-Forwarded-For</code> from loopback proxies.</li>
-        <li><strong>Automatic Intrusion Guard:</strong> Automatically blocks rapid non-human login pounding (&ge;3 attempts in 2s), repeated brute-force failures (&ge;5 in 2m), 404 directory scanning (&ge;8 in 60s), request floods (&gt;60 in 10s), and common vulnerability scanner probes (<code>/.env</code>, <code>/.git</code>, <code>/wp-admin</code>, <code>sqlmap</code>, <code>nikto</code>, <code>nuclei</code>, etc.) with escalating ban durations (30m &rarr; 2h &rarr; 24h).</li>
+        <li><strong>Public vs. Authenticated Views:</strong> Unauthenticated visitors can only view read-only live signal metrics and the RF spectrum/waterfall. Software version, host OS, and CPU architecture are omitted from public endpoints and only displayed after signing in. All receiver configuration, audio monitoring, repeater TX, user management, and audit logs require authentication.</li>
+        <li><strong>HTTPS Reverse Proxy &amp; Cloudflare Support:</strong> When exposing the console to the internet, terminate TLS in front of <code>127.0.0.1:8080</code> using Caddy, Nginx, or Cloudflare Tunnel. <code>sdr-voter</code> automatically sets <code>Secure</code> cookies over HTTPS and extracts real client IPs from <code>CF-Connecting-IP</code>, <code>True-Client-IP</code>, <code>X-Real-IP</code>, and <code>X-Forwarded-For</code> when requests arrive through localhost, private LAN/Docker/Tailscale proxies, or Cloudflare edge ranges.</li>
+        <li><strong>Automatic Intrusion Protection:</strong> Automatically blocks automated high-rate authentication attempts (&ge;3 attempts in 2s), repeated authentication failures (&ge;5 in 2m), 404 directory enumeration (&ge;8 distinct paths in 60s), excessive request rates (&gt;60 requests in 10s), and vulnerability scanner signatures (<code>/.env</code>, <code>/.git</code>, <code>/wp-admin</code>, <code>sqlmap</code>, <code>nikto</code>, <code>nuclei</code>, etc.) with escalating ban durations (30m &rarr; 2h &rarr; 24h).</li>
+        <li><strong>Audit Log, Retention &amp; Country/ISP Labeling:</strong> Persistent JSONL audit logs track visits, logins, auto-blocks, and exact configuration diffs with configurable max disk retention (<code>Max KB</code> auto-trim), JSONL export, and authenticated log clearing. Connecting IPs in the Audit Log and Auto-Blocked IPs tables are labeled with Country and ISP (instant offline classification for loopback, private LAN, Tailscale/CGNAT, and AMPRNet <code>44/8</code>, plus cached non-blocking lookup for public IPs) and are searchable via the Audit Log filter.</li>
       </ul>
     </section>
   </div>
@@ -976,7 +981,7 @@
       const { w: ww, h: wh, dpr: wdpr } = resizeCanvas(wCanvas);
       const wctx = wCanvas.getContext('2d');
       wctx.imageSmoothingEnabled = false;
-      // Reducing waterfall height trims older history rows instead of squishing pixels.
+      // Reducing waterfall height trims older history rows instead of compressing pixels.
       const visRows = Math.max(24, Math.min(WF_ROWS, Math.round((wh / wdpr) * 1.1)));
       wctx.drawImage(wfOff, 0, 0, WF_BINS, visRows, 0, 0, ww, wh);
       wctx.strokeStyle = 'rgba(56, 189, 248, 0.35)'; wctx.lineWidth = 1;
