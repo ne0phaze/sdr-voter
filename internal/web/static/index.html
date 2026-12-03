@@ -156,8 +156,34 @@
   .meter-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 11px 13px; margin-bottom: 12px; }
   .meter-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; gap: 8px; }
   .rssi-big { font-family: var(--mono); font-size: clamp(1.4rem, 3vw, 2rem); font-weight: 700; color: var(--text); }
-  .bar-track { height: 15px; background: #070a10; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+  .bar-track { position: relative; height: 15px; background: #070a10; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
   .bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #ef4444 0%, #f59e0b 35%, #22c55e 75%, #38bdf8 100%); transition: width 80ms linear; }
+  .dev-track { position: relative; height: 18px; background: #070a10; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .dev-sweet-zone {
+    position: absolute; top: 0; bottom: 0; left: 70%; width: 4%;
+    background: rgba(34, 197, 94, 0.24);
+    border-left: 1.5px solid #4ade80; border-right: 1.5px solid #4ade80;
+    pointer-events: none; z-index: 2;
+  }
+  .dev-fill { height: 100%; width: 0%; transition: width 70ms linear; background: linear-gradient(90deg, #38bdf8 0%, #38bdf8 48%, #f59e0b 62%, #22c55e 70%, #22c55e 75%, #f59e0b 82%, #ef4444 90%, #ef4444 100%); }
+  .dev-peak-mark {
+    position: absolute; top: 0; bottom: 0; left: 0%; width: 3px; margin-left: -1.5px;
+    background: #ffffff; box-shadow: 0 0 6px #ffffff; pointer-events: none; z-index: 3;
+    transition: left 70ms linear; display: none;
+  }
+  .dev-scale {
+    position: relative; height: 16px; margin-top: 3px; font-family: var(--mono); font-size: 0.68rem; color: var(--muted);
+  }
+  .dev-scale span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+  .dev-scale span.s-left { transform: none; left: 0; }
+  .dev-scale span.s-right { transform: translateX(-100%); left: 100%; color: var(--err); }
+  .dev-scale span.s-sweet { color: var(--ok); font-weight: 700; }
+  .live-gain-strip {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    margin-top: 9px; padding-top: 8px; border-top: 1px dashed var(--border);
+  }
+  .live-gain-strip input[type="range"] { flex: 1 1 130px; min-height: 24px; padding: 0; background: transparent; border: none; accent-color: var(--accent); }
+  .live-gain-strip button { padding: 4px 9px; min-height: 30px; font-size: 0.76rem; }
   .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
   .metric { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; min-width: 0; }
   .metric .k { font-size: 0.7rem; text-transform: uppercase; color: var(--muted); letter-spacing: 0.05em; }
@@ -222,7 +248,7 @@
     <span class="pill" id="pillPL"><span class="dot"></span><span id="txtPL">PL ---</span></span>
     <span class="pill err hidden" id="pillClip"><span class="dot"></span><span id="txtClip">ADC CLIP</span></span>
     <span class="pill" id="pillVoter"><span class="dot"></span><span id="txtVoter">VOTER OFF</span></span>
-    <label id="expToggleWrap" class="pill hidden" style="cursor:pointer;user-select:none;" title="Show experimental features: FM Deviation Meter, Voice Audio AGC, and Auto-Calibrate">
+    <label id="expToggleWrap" class="pill hidden" style="cursor:pointer;user-select:none;" title="Show experimental tools: Voice Audio AGC &amp; Soft Limiter, Idle RF Baseline, and Live Signal Test">
       <input id="chkExperimental" type="checkbox" style="margin:0;width:auto" />
       <span>&#129514; Exp</span>
     </label>
@@ -289,15 +315,41 @@
           <div class="bar-track"><div class="bar-fill" id="rssiBar"></div></div>
         </div>
 
-        <div id="expDevMeter" class="meter-box exp-only hidden">
+        <div id="voterDevMeter" class="meter-box">
           <div class="meter-head">
-            <span style="font-size:0.76rem;color:var(--muted);text-transform:uppercase;">&#129514; FM VOICE DEVIATION (0–6 kHz PEAK)</span>
-            <span style="font-family:var(--mono);font-size:1.1rem;font-weight:700;" id="valDevPeak">0.00 kHz</span>
+            <span style="font-size:0.76rem;color:var(--muted);text-transform:uppercase;">VOTER AUDIO DEVIATION (TARGET 3.5–3.7 kHz)</span>
+            <span style="display:inline-flex;align-items:center;gap:6px;">
+              <span id="devZoneBadge" class="badge b-info">IDLE</span>
+              <span style="font-family:var(--mono);font-size:1.15rem;font-weight:700;" id="valDevPeak">0.00 kHz</span>
+            </span>
           </div>
-          <div class="bar-track"><div class="bar-fill" id="devBar" style="background:linear-gradient(90deg,#22c55e 0%,#22c55e 48%,#f59e0b 60%,#ef4444 75%,#ef4444 100%)"></div></div>
-          <div class="hint" style="display:flex;justify-content:space-between;margin-top:6px;">
-            <span id="valDevDetail">In TX: 0.00 kHz | Out Voter: 0.00 kHz</span>
-            <span id="valFreqOff">Carrier Offset: ---</span>
+          <div class="dev-track">
+            <div class="dev-fill" id="devBar"></div>
+            <div class="dev-sweet-zone" title="Sweet spot: 3.5–3.7 kHz voter output deviation"></div>
+            <div class="dev-peak-mark" id="devPeakMark"></div>
+          </div>
+          <div class="dev-scale">
+            <span class="s-left">0</span>
+            <span style="left:20%">1</span>
+            <span style="left:40%">2</span>
+            <span style="left:60%">3</span>
+            <span class="s-sweet" style="left:72%">3.5–3.7</span>
+            <span style="left:86%">4.3</span>
+            <span class="s-right">5.0 CLIP</span>
+          </div>
+          <div class="hint" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-top:6px;">
+            <span id="valDevDetail">Out Voter: 0.00 kHz (Hold 0.00) | In TX: 0.00 kHz</span>
+            <span style="display:inline-flex;align-items:center;gap:8px;">
+              <span id="valFreqOff">Carrier Offset: ---</span>
+              <button id="btnResetDevPeak" type="button" style="padding:2px 7px;min-height:22px;font-size:0.7rem;">Reset Hold</button>
+            </span>
+          </div>
+          <div id="liveAudioGainWrap" class="live-gain-strip hidden">
+            <span style="font-size:0.74rem;color:var(--muted);white-space:nowrap;">Live Audio Gain:</span>
+            <button id="btnAudioGainDown" type="button" title="Decrease audio gain by 0.1x">-0.1x</button>
+            <input id="audioGainSlider" type="range" min="0.1" max="4.0" step="0.05" value="1.0" aria-label="Live Audio Output Gain" />
+            <button id="btnAudioGainUp" type="button" title="Increase audio gain by 0.1x">+0.1x</button>
+            <span id="liveAudioGainVal" style="font-family:var(--mono);font-size:0.84rem;font-weight:700;min-width:46px;text-align:right;">1.00x</span>
           </div>
         </div>
 
@@ -377,6 +429,28 @@
             <label>Attack (ms) <input id="attackMs" type="number" step="10" value="40" /></label>
             <label>Hang / Tail (ms) <input id="hangMs" type="number" step="20" value="250" /></label>
           </div>
+          <div class="grid3" style="align-items:end">
+            <label class="inline" style="min-height:36px;"><input id="fastUnkey" type="checkbox" checked /> Fast Unkey (Strong COR Drop)</label>
+            <label>Fast Unkey Min (dB) <input id="fastUnkeyMinDB" type="number" step="1" min="0" max="40" value="16.0" /></label>
+            <label>
+              BEW RSSI Hold
+              <select id="rssiBewMode">
+                <option value="normal" selected>Normal (Recommended)</option>
+                <option value="sensitive">Sensitive</option>
+                <option value="off">Off</option>
+              </select>
+            </label>
+          </div>
+          <div class="grid2">
+            <label>
+              RSSI Voting Curve
+              <select id="rssiCurve">
+                <option value="linear_db" selected>Linear dB (SDR Standard)</option>
+                <option value="rtcm_compat">RTCM Hybrid Compat (Mixed RTCM Sites)</option>
+              </select>
+            </label>
+            <div class="hint" style="align-self:center;margin:0;">Use <strong>RTCM Hybrid Compat</strong> when voting alongside hardware RTCM boards.</div>
+          </div>
         </div>
       </section>
 
@@ -455,9 +529,14 @@
             <label>Synth SNR (dB) <input id="synthSnr" type="number" step="1" value="22" /></label>
           </div>
 
-          <div class="grid2" style="align-items:center">
-            <label class="inline"><input id="deemphasis" type="checkbox" /> Apply 750 &mu;s FM De-emphasis</label>
-            <label>Audio Output Gain (x) <input id="audioGain" type="number" step="0.1" min="0.1" max="4.0" value="1.0" /></label>
+          <div class="grid3" style="align-items:end">
+            <label class="inline" style="min-height:36px;"><input id="deemphasis" type="checkbox" /> 750 &mu;s FM De-emphasis</label>
+            <label>Audio Output Gain (x) <input id="audioGain" type="number" step="0.05" min="0.1" max="4.0" value="1.0" /></label>
+            <button id="btnApplyAudioGain" type="button" style="width:100%">Apply Audio Live</button>
+          </div>
+          <div class="hint" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-top:-2px;">
+            <span>Live Voter Deviation: <strong id="cfgDevReadout" style="font-family:var(--mono)">0.00 kHz</strong> (sweet spot 3.5–3.7 kHz)</span>
+            <span id="cfgAudioGainStatus" style="color:var(--ok)"></span>
           </div>
 
           <div id="expAudioAGC" class="exp-only hidden stack" style="gap:8px">
@@ -488,7 +567,20 @@
             <label>Client Password (voter.conf) <input id="voterClientPass" type="password" placeholder="client password" /></label>
             <label>Host Password (optional) <input id="voterHostPass" type="password" placeholder="optional host password" /></label>
           </div>
-          <label class="inline"><input id="voterGP" type="checkbox" checked /> General-Purpose (non-GPS) Mode (flag 0x0020)</label>
+          <div class="grid2">
+            <label>Alt Failover Host (optional) <input id="voterAltHost" type="text" placeholder="backup.example.org" /></label>
+            <label>Alt Failover Port (0 = same) <input id="voterAltPort" type="number" min="0" max="65535" value="0" /></label>
+          </div>
+          <div class="grid3" style="align-items:end">
+            <label class="inline" style="min-height:36px;"><input id="voterGP" type="checkbox" checked /> General-Purpose (0x0020)</label>
+            <label class="inline" style="min-height:36px;"><input id="voterFollowFlags" type="checkbox" checked /> Follow Host Flags</label>
+            <label>UDP QoS DSCP (0=off, 48=CS6) <input id="voterDSCP" type="number" min="0" max="63" value="48" /></label>
+          </div>
+          <div class="grid3">
+            <label>Site GPS Lat (DDMM.MMH) <input id="voterGpsLat" type="text" placeholder="4807.04N" /></label>
+            <label>Site GPS Lon (DDDMM.MMH) <input id="voterGpsLon" type="text" placeholder="01131.00E" /></label>
+            <label>Site Elev (m) <input id="voterGpsElev" type="text" placeholder="545.4" /></label>
+          </div>
         </div>
 
         <div class="btn-row">
@@ -631,9 +723,11 @@
         <li>Standard UDP ports: <code>1667</code> for AllStarLink 3 (ASL3), <code>667</code> for legacy ASL2. Leave <em>General-Purpose Mode (0x0020)</em> checked unless using a GPS-disciplined RTCM clock.</li>
       </ul>
 
-      <h3>5. Experimental Tools (&#129514; Exp Toggle)</h3>
+      <h3>5. Voter Deviation Meter &amp; Experimental Tools (&#129514; Exp Toggle)</h3>
       <ul>
-        <li>Enable <strong>&#129514; Exp</strong> in the top status bar to reveal experimental tuning tools: the <strong>Live FM Voice Deviation Meter</strong> (post-HPF/post-notch peak deviation + carrier frequency offset), <strong>Voice Audio AGC &amp; Soft Limiter</strong> (default OFF; start with <code>2500 Hz</code> target and <code>6 dB</code> max boost so repeater TX limiters are not over-driven), and <strong>Idle RF Baseline / Live Signal Test</strong> sweeps.</li>
+        <li><strong>Voter Audio Deviation Meter (Always Visible):</strong> Displays live post-gain voter output peak deviation (<code>0–5.0 kHz</code>) with a highlighted <strong>3.5–3.7 kHz sweet-spot target zone</strong>, peak-hold marker, raw TX input deviation, and carrier offset. Signed-in operators can adjust <strong>Live Audio Gain</strong> directly underneath the meter (or via <em>Apply Audio Live</em> in Section 2) without stopping the receiver or dropping the voter link.</li>
+        <li><strong>Squelch &amp; Voter Enhancements:</strong> Configure <em>Fast Unkey</em> (instant strong-signal COR drop while keeping hang tail for weak mobiles), <em>BEW RSSI Hold</em> (speech-gated RSSI stability), <em>RSSI Voting Curve</em> (<code>rtcm_compat</code> for mixed hardware RTCM systems), <em>Alt Failover Host</em>, <em>Follow Host Flags</em>, <em>UDP DSCP QoS</em>, and optional static site GPS coordinates directly in Tabs 1 &amp; 2.</li>
+        <li><strong>Experimental Tools (&#129514; Exp):</strong> After signing in, check <strong>&#129514; Exp</strong> in the top-right status pill bar (next to <code>VOTER AUTH</code>) to reveal <strong>Voice Audio AGC &amp; Soft Limiter</strong> (default OFF) and <strong>Idle RF Baseline / Live Signal Test</strong> sweeps.</li>
       </ul>
 
       <h3>6. Internet Security, Reverse Proxies &amp; Audit Logging</h3>
@@ -678,7 +772,8 @@
   let auditCache = [];
 
   const histRssi = [], histQuiet = [], MAX_HIST = 140;
-  let devPeakHoldHz = 0;
+  let devPeakHoldHz = 0, devPeakHoldTs = 0;
+  let audioGainDebounce = null;
   let latestSpec = null, latestSpanHz = 48000;
 
   // Responsive Waterfall offscreen row buffer (128 bins x 220 rows)
@@ -859,7 +954,10 @@
     $('ppm').value = cfg.sdr.ppm;
     $('maxDev').value = String(Math.round(cfg.dsp.max_deviation_hz));
     $('deemphasis').checked = !!cfg.dsp.deemphasis;
-    $('audioGain').value = (cfg.dsp.audio_gain || 1.0).toFixed(1);
+    const agVal = cfg.dsp.audio_gain > 0 ? cfg.dsp.audio_gain : 1.0;
+    $('audioGain').value = agVal.toFixed(2);
+    $('audioGainSlider').value = agVal.toFixed(2);
+    $('liveAudioGainVal').textContent = `${agVal.toFixed(2)}x`;
     $('audioAGC').checked = !!cfg.dsp.audio_agc;
     $('targetDevHz').value = Math.round(cfg.dsp.target_dev_hz > 0 ? cfg.dsp.target_dev_hz : 2500);
     $('agcMaxBoostDB').value = cfg.dsp.agc_max_boost_db >= 0 ? cfg.dsp.agc_max_boost_db : 6;
@@ -879,12 +977,23 @@
     $('carrierOpen').value = cfg.squelch.carrier_open_dbfs;
     $('attackMs').value = cfg.squelch.attack_ms;
     $('hangMs').value = cfg.squelch.hang_ms;
+    $('fastUnkey').checked = cfg.squelch.fast_unkey !== false;
+    $('fastUnkeyMinDB').value = (cfg.squelch.fast_unkey_min_db != null ? cfg.squelch.fast_unkey_min_db : 16.0);
+    $('rssiBewMode').value = cfg.squelch.rssi_bew_mode || 'normal';
+    $('rssiCurve').value = cfg.squelch.rssi_curve || 'linear_db';
     $('voterEnabled').checked = !!cfg.voter.enabled;
     $('voterHost').value = cfg.voter.host || '127.0.0.1';
     $('voterPort').value = cfg.voter.port || 1667;
+    $('voterAltHost').value = cfg.voter.alt_host || '';
+    $('voterAltPort').value = cfg.voter.alt_port || 0;
     $('voterClientPass').value = cfg.voter.client_password || '';
     $('voterHostPass').value = cfg.voter.host_password || '';
     $('voterGP').checked = !!cfg.voter.general_purpose;
+    $('voterFollowFlags').checked = cfg.voter.follow_host_flags !== false;
+    $('voterDSCP').value = (cfg.voter.dscp != null ? cfg.voter.dscp : 48);
+    $('voterGpsLat').value = cfg.voter.gps_lat || '';
+    $('voterGpsLon').value = cfg.voter.gps_lon || '';
+    $('voterGpsElev').value = cfg.voter.gps_elev || '';
     updateVoterHint();
     const matched = presets.find(p => p.frequency_hz === cfg.sdr.frequency_hz);
     $('presetSelect').value = matched ? matched.id : 'custom';
@@ -927,12 +1036,23 @@
     cfg.squelch.carrier_close_dbfs = cfg.squelch.carrier_open_dbfs - 3.0;
     cfg.squelch.attack_ms = parseInt($('attackMs').value, 10) || 40;
     cfg.squelch.hang_ms = parseInt($('hangMs').value, 10) || 250;
+    cfg.squelch.fast_unkey = $('fastUnkey').checked;
+    const fuMin = parseFloat($('fastUnkeyMinDB').value); cfg.squelch.fast_unkey_min_db = isNaN(fuMin) ? 16.0 : fuMin;
+    cfg.squelch.rssi_bew_mode = $('rssiBewMode').value || 'normal';
+    cfg.squelch.rssi_curve = $('rssiCurve').value || 'linear_db';
     cfg.voter.enabled = $('voterEnabled').checked;
     cfg.voter.host = $('voterHost').value.trim();
     cfg.voter.port = parseInt($('voterPort').value, 10) || 1667;
+    cfg.voter.alt_host = $('voterAltHost').value.trim();
+    cfg.voter.alt_port = parseInt($('voterAltPort').value, 10) || 0;
     cfg.voter.client_password = $('voterClientPass').value;
     cfg.voter.host_password = $('voterHostPass').value;
     cfg.voter.general_purpose = $('voterGP').checked;
+    cfg.voter.follow_host_flags = $('voterFollowFlags').checked;
+    const dscpVal = parseInt($('voterDSCP').value, 10); cfg.voter.dscp = isNaN(dscpVal) ? 48 : dscpVal;
+    cfg.voter.gps_lat = $('voterGpsLat').value.trim();
+    cfg.voter.gps_lon = $('voterGpsLon').value.trim();
+    cfg.voter.gps_elev = $('voterGpsElev').value.trim();
     return cfg;
   }
 
@@ -968,14 +1088,42 @@
       $('valAudio').textContent = `${t.audio_rms_dbfs.toFixed(1)} dBFS${agcStr}`;
 
       const inDevHz = t.voice_peak_dev_hz || 0, outDevHz = t.out_peak_dev_hz || 0, freqOffHz = t.freq_offset_hz || 0;
-      if (inDevHz > devPeakHoldHz) devPeakHoldHz = inDevHz;
-      else { devPeakHoldHz *= 0.88; if (devPeakHoldHz < 30) devPeakHoldHz = 0; }
-      const dispKHz = devPeakHoldHz / 1000.0;
-      $('valDevPeak').textContent = `${dispKHz.toFixed(2)} kHz`;
-      $('valDevPeak').style.color = dispKHz > 3.5 ? 'var(--err)' : (dispKHz > 2.8 ? 'var(--warn)' : 'var(--ok)');
-      $('devBar').style.width = `${Math.min(100, (devPeakHoldHz / 6000.0) * 100)}%`;
-      $('valDevDetail').textContent = `In TX: ${(inDevHz/1000).toFixed(2)} kHz | Out Voter: ${(outDevHz/1000).toFixed(2)} kHz`;
+      const nowMs = Date.now();
+      if (outDevHz >= devPeakHoldHz) {
+        devPeakHoldHz = outDevHz;
+        devPeakHoldTs = nowMs;
+      } else if (nowMs - devPeakHoldTs > 2000) {
+        devPeakHoldHz *= 0.88;
+        if (devPeakHoldHz < 30) devPeakHoldHz = 0;
+      }
+      const liveKHz = outDevHz / 1000.0;
+      const holdKHz = devPeakHoldHz / 1000.0;
+      const refKHz = Math.max(liveKHz, holdKHz);
+      $('valDevPeak').textContent = `${liveKHz.toFixed(2)} kHz`;
+      $('devBar').style.width = `${Math.min(100, (outDevHz / 5000.0) * 100)}%`;
+      const peakEl = $('devPeakMark');
+      if (devPeakHoldHz > 50) {
+        peakEl.style.display = 'block';
+        peakEl.style.left = `${Math.min(99.5, (devPeakHoldHz / 5000.0) * 100)}%`;
+      } else {
+        peakEl.style.display = 'none';
+      }
+      let zoneTxt = 'IDLE', zoneCls = 'badge b-info', valClr = '';
+      if (refKHz >= 4.50) { zoneTxt = 'CLIP!'; zoneCls = 'badge b-err'; valClr = 'var(--err)'; }
+      else if (refKHz > 3.75) { zoneTxt = 'HOT'; zoneCls = 'badge b-warn'; valClr = 'var(--warn)'; }
+      else if (refKHz >= 3.45) { zoneTxt = 'SWEET SPOT'; zoneCls = 'badge b-ok'; valClr = 'var(--ok)'; }
+      else if (refKHz >= 2.50) { zoneTxt = 'NEAR'; zoneCls = 'badge b-warn'; valClr = 'var(--warn)'; }
+      else if (refKHz > 0.15) { zoneTxt = 'LOW'; zoneCls = 'badge b-info'; valClr = 'var(--accent)'; }
+      $('devZoneBadge').textContent = zoneTxt;
+      $('devZoneBadge').className = zoneCls;
+      $('valDevPeak').style.color = valClr;
+      $('valDevDetail').textContent = `Out Voter: ${liveKHz.toFixed(2)} kHz (Hold ${holdKHz.toFixed(2)}) | In TX: ${(inDevHz/1000).toFixed(2)} kHz`;
       $('valFreqOff').textContent = t.squelch_open ? `Carrier Offset: ${freqOffHz >= 0 ? '+' : ''}${Math.round(freqOffHz)} Hz` : 'Carrier Offset: ---';
+      const cfgDevEl = $('cfgDevReadout');
+      if (cfgDevEl) {
+        cfgDevEl.textContent = `${liveKHz.toFixed(2)} kHz (Hold ${holdKHz.toFixed(2)}) · ${zoneTxt}`;
+        cfgDevEl.style.color = valClr;
+      }
 
       const gLabel = t.gain_mode === 'hw_agc' ? 'HW AGC' : `${(t.active_gain_db || 0).toFixed(1)} dB${t.gain_mode === 'smart_auto' ? ' (auto)' : ''}`;
       $('valWideband').textContent = `${(t.wideband_dbfs || 0).toFixed(1)} dBFS @ ${gLabel}`;
@@ -1015,9 +1163,17 @@
     updateTelemetryCommon(st);
     if (st.last_error) showError(st.last_error);
     const v = st.voter || {};
-    $('valVoterState').textContent = !v.enabled ? 'Disabled' : (!st.running ? `Stopped (${v.remote_addr || 'idle'})` : (v.authenticated ? `Connected (${v.remote_addr})` : `Handshaking (${v.remote_addr})`));
+    const flagParts = [];
+    if (v.host_flags & 0x20) flagParts.push('MIX');
+    if (v.host_flags & 0x01) flagParts.push('FLAT');
+    if (v.host_flags & 0x04) flagParts.push('NO-PL');
+    if (v.host_flags & 0x02) flagParts.push('ALWAYS');
+    const flagSuffix = flagParts.length ? ` [${flagParts.join(',')}]` : '';
+    const altSuffix = v.using_alt_host ? ' (ALT)' : '';
+    $('valVoterState').textContent = !v.enabled ? 'Disabled' : (!st.running ? `Stopped (${v.remote_addr || 'idle'})` : (v.authenticated ? `Connected (${v.remote_addr}${altSuffix})${flagSuffix}` : `Handshaking (${v.remote_addr}${altSuffix})`));
     $('valVoterFrames').textContent = String(v.audio_frames_sent || 0);
-    $('valVoterPkts').textContent = `${v.keepalives_sent || 0} / ${v.packets_received || 0}`;
+    const pingNote = v.pings_responded ? ` · ${v.pings_responded} ping` : '';
+    $('valVoterPkts').textContent = `${v.keepalives_sent || 0} / ${v.packets_received || 0}${pingNote}`;
     $('valVoterErr').textContent = v.last_error || 'None';
     $('valVoterErr').style.color = v.last_error ? 'var(--err)' : 'var(--muted)';
 
@@ -1364,6 +1520,7 @@
     $('tabBtnManual').classList.toggle('hidden', !auth.authenticated);
     $('tabBtnAdmin').classList.toggle('hidden', !(auth.authenticated && auth.role === 'admin' && auth.auth_enabled));
     $('expToggleWrap').classList.toggle('hidden', !auth.authenticated);
+    $('liveAudioGainWrap').classList.toggle('hidden', !auth.authenticated);
     $('btnOpenLogin').classList.toggle('hidden', auth.authenticated);
     $('btnOpenLogin').textContent = auth.setup_required ? '🛡️ Setup Initial Admin' : '🔒 Operator Sign In';
     $('btnLogout').classList.toggle('hidden', !(auth.authenticated && auth.auth_enabled));
@@ -1507,6 +1664,45 @@
     showError('');
     const resp = await fetch('/api/gain', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gain_mode: $('gainMode').value, gain_db: parseFloat($('gainDB').value) || 0, gain_max_db: parseFloat($('gainMaxDB').value) || 40.2 }) });
     const d = await resp.json(); if (!resp.ok) { showError(d.error || 'Gain update failed'); return; } currentCfg = d.config; updateUI(d.state);
+  });
+
+  async function sendLiveAudioGain(rawGain) {
+    const g = Math.max(0.1, Math.min(4.0, Math.round(rawGain * 100) / 100));
+    $('audioGain').value = g.toFixed(2);
+    $('audioGainSlider').value = g.toFixed(2);
+    $('liveAudioGainVal').textContent = `${g.toFixed(2)}x`;
+    devPeakHoldHz = 0; devPeakHoldTs = 0;
+    showError('');
+    const resp = await fetch('/api/audio-gain', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ audio_gain: g }) });
+    const d = await resp.json();
+    if (!resp.ok) { showError(d.error || 'Audio gain update failed'); return; }
+    currentCfg = d.config;
+    const stEl = $('cfgAudioGainStatus');
+    if (stEl) { stEl.textContent = `Applied ${g.toFixed(2)}x live`; setTimeout(() => { if (stEl.textContent === `Applied ${g.toFixed(2)}x live`) stEl.textContent = ''; }, 2500); }
+    updateUI(d.state);
+  }
+  $('btnApplyAudioGain').addEventListener('click', () => {
+    const val = parseFloat($('audioGain').value);
+    sendLiveAudioGain(isNaN(val) ? 1.0 : val);
+  });
+  $('audioGainSlider').addEventListener('input', () => {
+    const g = parseFloat($('audioGainSlider').value) || 1.0;
+    $('audioGain').value = g.toFixed(2);
+    $('liveAudioGainVal').textContent = `${g.toFixed(2)}x`;
+    clearTimeout(audioGainDebounce);
+    audioGainDebounce = setTimeout(() => sendLiveAudioGain(g), 100);
+  });
+  $('btnAudioGainDown').addEventListener('click', () => {
+    const cur = parseFloat($('audioGainSlider').value) || 1.0;
+    sendLiveAudioGain(cur - 0.1);
+  });
+  $('btnAudioGainUp').addEventListener('click', () => {
+    const cur = parseFloat($('audioGainSlider').value) || 1.0;
+    sendLiveAudioGain(cur + 0.1);
+  });
+  $('btnResetDevPeak').addEventListener('click', () => {
+    devPeakHoldHz = 0; devPeakHoldTs = 0;
+    $('devPeakMark').style.display = 'none';
   });
 
   $('btnResetDefaults').addEventListener('click', async () => {

@@ -105,6 +105,7 @@ func NewServer(eng *engine.Engine, listenAddr string) *Server {
 	mux.HandleFunc("/api/config/import", s.requireAuth(s.handleConfigImport))
 	mux.HandleFunc("/api/config/reset-defaults", s.requireAuth(s.handleResetDefaults))
 	mux.HandleFunc("/api/gain", s.requireAuth(s.handleLiveGain))
+	mux.HandleFunc("/api/audio-gain", s.requireAuth(s.handleLiveAudioGain))
 	mux.HandleFunc("/api/rf/calibrate", s.requireAuth(s.handleRFCalibrate))
 	mux.HandleFunc("/api/rf/calibrate-live", s.requireAuth(s.handleRFCalibrateLive))
 
@@ -1099,6 +1100,35 @@ func (s *Server) handleLiveGain(w http.ResponseWriter, r *http.Request) {
 		_ = config.SaveFile(s.saveCfgPath, cfg, true)
 	}
 	s.audit(r, "gain_changed", DiffConfigs(oldCfg, cfg))
+	writeJSON(w, http.StatusOK, stateResponse{
+		State:      s.engine.State(),
+		Config:     cfg,
+		ConfigPath: s.saveCfgPath,
+	})
+}
+
+func (s *Server) handleLiveAudioGain(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		AudioGain float64 `json:"audio_gain"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("invalid json: %v", err)})
+		return
+	}
+	oldCfg := s.engine.Config()
+	cfg, err := s.engine.SetLiveAudioGain(req.AudioGain)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if s.saveCfgPath != "" {
+		_ = config.SaveFile(s.saveCfgPath, cfg, true)
+	}
+	s.audit(r, "audio_gain_changed", DiffConfigs(oldCfg, cfg))
 	writeJSON(w, http.StatusOK, stateResponse{
 		State:      s.engine.State(),
 		Config:     cfg,

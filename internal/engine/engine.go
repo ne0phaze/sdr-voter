@@ -841,6 +841,25 @@ func (e *Engine) SetLiveGain(mode string, gainDB, maxGainDB float64) (config.Con
 	return cfg, nil
 }
 
+// SetLiveAudioGain updates dsp.audio_gain live without restarting the SDR or dropping the voter link.
+func (e *Engine) SetLiveAudioGain(gain float64) (config.Config, error) {
+	if gain < 0.1 || gain > 4.0 {
+		return e.Config(), fmt.Errorf("audio_gain must be between 0.1 and 4.0 (got %.2f)", gain)
+	}
+	gain = math.Round(gain*100.0) / 100.0
+
+	e.mu.Lock()
+	pipe := e.pipeline
+	e.cfg.DSP.AudioGain = gain
+	cfg := e.cfg
+	e.mu.Unlock()
+
+	if pipe != nil {
+		pipe.SetAudioGain(gain)
+	}
+	return cfg, nil
+}
+
 // CalibrateRFBaseline probes the idle RF environment across R820T gain steps (up to 42.1 dB)
 // to find the highest weak-signal-friendly baseline gain with 0% idle ADC clipping.
 func (e *Engine) CalibrateRFBaseline(ctx context.Context) (RFBaseline, config.Config, error) {

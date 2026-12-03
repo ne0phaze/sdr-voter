@@ -189,6 +189,27 @@ func TestWebServerPresetsStartCaptureDiagnosticsAndStop(t *testing.T) {
 		t.Fatalf("unexpected config after reset-defaults: sdr=%+v dsp=%+v", rstData.Config.SDR, rstData.Config.DSP)
 	}
 
+	// 4e. Test live audio gain update endpoint (/api/audio-gain) without restarting engine.
+	agResp, err := http.Post(baseURL+"/api/audio-gain", "application/json", strings.NewReader(`{"audio_gain":1.45}`))
+	if err != nil || agResp.StatusCode != 200 {
+		t.Fatalf("POST /api/audio-gain failed: err=%v status=%v", err, agResp.StatusCode)
+	}
+	var agData struct {
+		Config config.Config `json:"config"`
+	}
+	if err := json.NewDecoder(agResp.Body).Decode(&agData); err != nil {
+		t.Fatalf("decode audio-gain: %v", err)
+	}
+	agResp.Body.Close()
+	if agData.Config.DSP.AudioGain != 1.45 {
+		t.Fatalf("expected live audio_gain=1.45, got %.2f", agData.Config.DSP.AudioGain)
+	}
+	badAGResp, err := http.Post(baseURL+"/api/audio-gain", "application/json", strings.NewReader(`{"audio_gain":9.9}`))
+	if err != nil || badAGResp.StatusCode != 400 {
+		t.Fatalf("expected 400 for out-of-range audio_gain, got err=%v status=%v", err, badAGResp.StatusCode)
+	}
+	badAGResp.Body.Close()
+
 	// 5. Stop receiver via POST /api/stop.
 	stopResp, err := http.Post(baseURL+"/api/stop", "application/json", nil)
 	if err != nil || stopResp.StatusCode != 200 {

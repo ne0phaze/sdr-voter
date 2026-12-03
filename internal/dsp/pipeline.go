@@ -79,8 +79,10 @@ type Pipeline struct {
 	hostFlatAudio   atomic.Bool
 	hostNoPLFilter  atomic.Bool
 
-	// Smooth peak-hold ballistics for VoicePeakDevHz meter
+	// Smooth peak-hold ballistics for VoicePeakDevHz (TX in) and OutPeakDevHz (voter out) meters
 	voicePeakHoldHz float64
+	outPeakHoldHz   float64
+	resetOutPeak    atomic.Bool
 
 	ctcss   *CTCSSDetector
 	squelch *Squelch
@@ -195,6 +197,7 @@ func (p *Pipeline) SetAudioGain(gain float64) {
 		gain = 1.0
 	}
 	p.audioGainBits.Store(math.Float64bits(gain))
+	p.resetOutPeak.Store(true)
 }
 
 // ResetSquelchNoiseFloor schedules a clean noise-floor re-seed on the next 20 ms DSP frame
@@ -504,20 +507,32 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 	var audioPowSum float64
 	var outPeakNorm float64
 	for i := 0; i < n8; i++ {
-		v := outSamples[i]
+		rawOut := outSamples[i]
+		if a := math.Abs(rawOut); a > outPeakNorm {
+			outPeakNorm = a
+		}
+		v := rawOut
 		if v > 1.0 {
 			v = 1.0
 		} else if v < -1.0 {
 			v = -1.0
 		}
-		if a := math.Abs(v); a > outPeakNorm {
-			outPeakNorm = a
-		}
 		audioPowSum += v * v
 		res.PCM16[i] = int16(math.Round(v * 32767.0))
 	}
+	if p.resetOutPeak.Swap(false) {
+		p.outPeakHoldHz = 0
+	}
 	if speechActive {
-		res.OutPeakDevHz = outPeakNorm * p.cfgDSP.MaxDeviationHz
+		curOutHz := outPeakNorm * p.cfgDSP.MaxDeviationHz
+		if curOutHz > p.outPeakHoldHz {
+			p.outPeakHoldHz = curOutHz
+		} else {
+			p.outPeakHoldHz = 0.92*p.outPeakHoldHz + 0.08*curOutHz
+		}
+		res.OutPeakDevHz = p.outPeakHoldHz
+	} else {
+		p.outPeakHoldHz = 0
 	}
 	EncodeMulaw(res.PCM16[:], res.Mulaw[:])
 	res.AudioRMSDBFS = 10.0 * math.Log10(audioPowSum/float64(n8)+1e-12)
