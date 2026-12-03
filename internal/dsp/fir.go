@@ -72,7 +72,8 @@ func newSingleStageComplexDecimator(factor int, cutoffHz, sampleRateHz float64) 
 	return &ComplexDecimator{
 		taps:   taps,
 		factor: factor,
-		delay:  make([]complex64, len(taps)),
+		// Double-sized ring buffer allows branch-free contiguous symmetric MAC reads.
+		delay: make([]complex64, len(taps)*2),
 	}
 }
 
@@ -110,31 +111,42 @@ func (d *ComplexDecimator) Process(in []complex64, dst []complex64) int {
 }
 
 func (d *ComplexDecimator) processSingle(in []complex64, dst []complex64) int {
-	nTaps := len(d.taps)
+	taps := d.taps
+	nTaps := len(taps)
+	half := nTaps >> 1
+	last := nTaps - 1
+	delay := d.delay
+	pos := d.pos
+	factor := d.factor
 	outIdx := 0
+
 	for i, s := range in {
-		d.delay[d.pos] = s
-		d.pos++
-		if d.pos == nTaps {
-			d.pos = 0
+		delay[pos] = s
+		delay[pos+nTaps] = s
+		pos++
+		if pos == nTaps {
+			pos = 0
 		}
-		if (i+1)%d.factor == 0 {
-			var accRe, accIm float32
-			idx := d.pos // oldest sample
-			for k := 0; k < nTaps; k++ {
-				c := d.delay[idx]
-				h := d.taps[k]
-				accRe += real(c) * h
-				accIm += imag(c) * h
-				idx++
-				if idx == nTaps {
-					idx = 0
-				}
+		if (i+1)%factor == 0 {
+			// Window delay[pos : pos+nTaps] is contiguous (oldest..newest).
+			// Exploit odd-length linear-phase symmetry to halve multiplications.
+			win := delay[pos : pos+nTaps]
+			center := win[half]
+			hc := taps[half]
+			accRe := real(center) * hc
+			accIm := imag(center) * hc
+			for k := 0; k < half; k++ {
+				a := win[k]
+				b := win[last-k]
+				h := taps[k]
+				accRe += (real(a) + real(b)) * h
+				accIm += (imag(a) + imag(b)) * h
 			}
 			dst[outIdx] = complex(accRe, accIm)
 			outIdx++
 		}
 	}
+	d.pos = pos
 	return outIdx
 }
 
@@ -158,33 +170,39 @@ func NewRealDecimator(factor int, cutoffHz, sampleRateHz float64) *RealDecimator
 	return &RealDecimator{
 		taps:   taps,
 		factor: factor,
-		delay:  make([]float32, len(taps)),
+		// Double-sized ring buffer allows branch-free contiguous symmetric MAC reads.
+		delay: make([]float32, len(taps)*2),
 	}
 }
 
 func (d *RealDecimator) Process(in []float32, dst []float32) int {
-	nTaps := len(d.taps)
+	taps := d.taps
+	nTaps := len(taps)
+	half := nTaps >> 1
+	last := nTaps - 1
+	delay := d.delay
+	pos := d.pos
+	factor := d.factor
 	outIdx := 0
+
 	for i, s := range in {
-		d.delay[d.pos] = s
-		d.pos++
-		if d.pos == nTaps {
-			d.pos = 0
+		delay[pos] = s
+		delay[pos+nTaps] = s
+		pos++
+		if pos == nTaps {
+			pos = 0
 		}
-		if (i+1)%d.factor == 0 {
-			var acc float32
-			idx := d.pos
-			for k := 0; k < nTaps; k++ {
-				acc += d.delay[idx] * d.taps[k]
-				idx++
-				if idx == nTaps {
-					idx = 0
-				}
+		if (i+1)%factor == 0 {
+			win := delay[pos : pos+nTaps]
+			acc := win[half] * taps[half]
+			for k := 0; k < half; k++ {
+				acc += (win[k] + win[last-k]) * taps[k]
 			}
 			dst[outIdx] = acc
 			outIdx++
 		}
 	}
+	d.pos = pos
 	return outIdx
 }
 
@@ -282,33 +300,95 @@ func NewNotchBiquad(centerHz, sampleRateHz, q float64) Biquad {
 	}
 }
 
-// DeemphasisFilter implements a standard 750 us FM de-emphasis single-pole filter
-// normalized to unity gain at 1000 Hz.
+// HighPass6th implements a maximally-flat 6th-order Butterworth high-pass filter
+// (-36 dB/octave rolloff, -3 dB at cutoff) using 3 staggered-Q biquad sections.
+type HighPass6th struct {
+	s1, s2, s3 Biquad
+}
+
+func NewHighPass6th(cutoffHz, sampleRateHz float64) HighPass6th {
+	// Exact 6th-order Butterworth section Q values: 1 / (2 * cos((2k-1)*pi/12))
+	const (
+		q1 = 0.5176380902050415
+		q2 = 0.7071067811865475
+		q3 = 1.9318516525781366
+	)
+	return HighPass6th{
+		s1: NewHighPassBiquad(cutoffHz, sampleRateHz, q1),
+		s2: NewHighPassBiquad(cutoffHz, sampleRateHz, q2),
+		s3: NewHighPassBiquad(cutoffHz, sampleRateHz, q3),
+	}
+}
+
+func (f *HighPass6th) Process(x float64) float64 {
+	return f.s3.Process(f.s2.Process(f.s1.Process(x)))
+}
+
+// DeemphasisFilter implements a matched pole-zero 750 us FM de-emphasis filter
+// normalized to unity gain at 1000 Hz, eliminating Nyquist frequency warping at 8 kHz.
 type DeemphasisFilter struct {
-	alpha float64
+	a1    float64
+	b1    float64
 	gain  float64
-	prev  float64
+	prevX float64
+	prevY float64
 }
 
 func NewDeemphasisFilter(sampleRateHz, tauSec float64) DeemphasisFilter {
-	dt := 1.0 / sampleRateHz
-	alpha := dt / (tauSec + dt)
-	// Magnitude response at 1000 Hz so voice level stays well-scaled.
-	w := 2.0 * math.Pi * 1000.0 / sampleRateHz
-	re := 1.0 - (1.0-alpha)*math.Cos(w)
-	im := (1.0 - alpha) * math.Sin(w)
-	magAt1k := alpha / math.Hypot(re, im)
+	a1 := math.Exp(-1.0 / (sampleRateHz * tauSec))
+
+	// Solve for zero coefficient b1 in [0, 1) so the discrete magnitude ratio
+	// |H(fHi)/H(1000)| matches the exact continuous-time RC response, avoiding
+	// high-frequency flattening near Nyquist at 8 kHz.
+	fRef := 1000.0
+	fHi := math.Min(3200.0, sampleRateHz*0.40)
+	wRef := 2.0 * math.Pi * fRef / sampleRateHz
+	wHi := 2.0 * math.Pi * fHi / sampleRateHz
+
+	analogRef := 1.0 / math.Hypot(1.0, 2.0*math.Pi*fRef*tauSec)
+	analogHi := 1.0 / math.Hypot(1.0, 2.0*math.Pi*fHi*tauSec)
+	ratioAnalog := analogHi / analogRef
+
+	poleRef := 1.0 / math.Hypot(1.0-a1*math.Cos(wRef), a1*math.Sin(wRef))
+	poleHi := 1.0 / math.Hypot(1.0-a1*math.Cos(wHi), a1*math.Sin(wHi))
+	ratioPole := poleHi / poleRef
+
+	b1 := 0.0
+	if ratioPole > 1e-9 && ratioAnalog < ratioPole {
+		k := ratioAnalog / ratioPole
+		k2 := k * k
+		qa := 1.0 - k2
+		qb := 2.0 * (math.Cos(wHi) - k2*math.Cos(wRef))
+		qc := qa
+		disc := qb*qb - 4.0*qa*qc
+		if disc >= 0 && math.Abs(qa) > 1e-12 {
+			r1 := (-qb - math.Sqrt(disc)) / (2.0 * qa)
+			r2 := (-qb + math.Sqrt(disc)) / (2.0 * qa)
+			if r1 >= 0 && r1 < 1 {
+				b1 = r1
+			} else if r2 >= 0 && r2 < 1 {
+				b1 = r2
+			}
+		}
+	}
+
+	numAt1k := math.Hypot(1.0+b1*math.Cos(wRef), -b1*math.Sin(wRef))
+	denAt1k := math.Hypot(1.0-a1*math.Cos(wRef), a1*math.Sin(wRef))
+	magAt1k := numAt1k / denAt1k
 	gain := 1.0
 	if magAt1k > 1e-6 {
 		gain = 1.0 / magAt1k
 	}
 	return DeemphasisFilter{
-		alpha: alpha,
-		gain:  gain,
+		a1:   a1,
+		b1:   b1,
+		gain: gain,
 	}
 }
 
 func (f *DeemphasisFilter) Process(x float64) float64 {
-	f.prev += f.alpha * (x - f.prev)
-	return f.prev * f.gain
+	y := x + f.b1*f.prevX + f.a1*f.prevY
+	f.prevX = x
+	f.prevY = y
+	return y * f.gain
 }

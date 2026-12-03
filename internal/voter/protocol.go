@@ -9,10 +9,16 @@ const (
 
 	HeaderSize       = 24
 	MulawFrameBytes  = 160 // 20 ms @ 8 kHz G.711 u-law
+	GPSLatBytes      = 9   // Null-terminated ASCII DDMM.MMH (e.g. "4807.04N")
+	GPSLonBytes      = 10  // Null-terminated ASCII DDDMM.MMH (e.g. "01131.00E")
+	GPSElevBytes     = 7   // Null-terminated ASCII meters (e.g. "545.4")
+	GPSPayloadBytes  = GPSLatBytes + GPSLonBytes + GPSElevBytes
+	MaxPingPayload   = 200
 	PayloadAuthFlags = uint16(0)
 	PayloadMulawRSSI = uint16(1)
 	PayloadGPSInfo   = uint16(2)
 	PayloadADPCM     = uint16(3)
+	PayloadPing      = uint16(5)
 
 	FlagFlatAudio       uint8 = 1 << 0 // 0x01
 	FlagSendAudioAlways uint8 = 1 << 1 // 0x02

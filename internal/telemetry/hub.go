@@ -24,6 +24,8 @@ type Snapshot struct {
 	CTCSSMatched       bool      `json:"ctcss_matched"`
 	SquelchOpen        bool      `json:"squelch_open"`
 	TailMuted          bool      `json:"tail_muted,omitempty"`
+	FastUnkey          bool      `json:"fast_unkey,omitempty"`
+	RSSIHeld           bool      `json:"rssi_held,omitempty"`
 	RSSI               uint8     `json:"rssi"`
 	AudioRMSDBFS       float64   `json:"audio_rms_dbfs"`
 	PreAGCAudioRMSDBFS float64   `json:"pre_agc_audio_rms_dbfs,omitempty"`

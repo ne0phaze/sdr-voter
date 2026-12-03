@@ -78,6 +78,14 @@ attack_ms = 40
 hang_ms = 250
 # Automatically track unsquelched discriminator noise floor
 noise_ref_auto = true
+# Dual-timescale instant COR drop on clean unkey of strong signals (preserves hang_ms for weak mobiles)
+fast_unkey = true
+# Minimum recent quieting (dB) required for instant-unkey closure
+fast_unkey_min_db = 16.0
+# Speech-gated RSSI hold (clean-room Baseband Examination Window): "off", "normal", or "sensitive"
+rssi_bew_mode = "normal"
+# RSSI mapping curve: "linear_db" or "rtcm_compat" (piecewise linear+log for mixed RTCM voting)
+rssi_curve = "linear_db"
 
 [audio]
 # Local audio sink: "null", "wav", or "raw" (8 kHz signed 16-bit LE mono PCM)
@@ -91,11 +99,22 @@ gated = true
 enabled = false
 host = "127.0.0.1"
 port = 1667
+# Optional alternate voter server for automatic failover
+alt_host = ""
+alt_port = 0
 client_password = ""
 host_password = ""
 general_purpose = true
 # Timing source: "general_purpose", "ntp", or "gps_pps"
 timing_mode = "general_purpose"
+# Follow host Payload Type 0 option flags (FlatAudio, NoSubAudibleHPF, SendAudioAlways)
+follow_host_flags = true
+# Outbound UDP QoS DSCP class (48 = CS6 Network Control / 0xC0 ToS; 0 disables)
+dscp = 48
+# Optional static site coordinates for Payload Type 2 keep-alives (DDMM.MMH / DDDMM.MMH, e.g. "4807.04N", "01131.00E", "545.4")
+gps_lat = ""
+gps_lon = ""
+gps_elev = ""
 
 [telemetry]
 # Live CLI telemetry update interval in milliseconds

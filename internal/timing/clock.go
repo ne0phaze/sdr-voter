@@ -19,7 +19,13 @@ type Timestamp struct {
 // Provider abstracts timing discipline so Phase 1 general-purpose timing can
 // later be swapped for NTP (chrony) or GPS+1PPS (/dev/pps0 / gpsd).
 type Provider interface {
+	// TickFrame advances the 20 ms frame clock once per DSP frame regardless of
+	// whether audio is transmitted (required by VOTER Protocol v1.0 General-Purpose mode).
+	TickFrame() Timestamp
+	// NextFrameTimestamp advances and returns a frame timestamp for standalone callers.
 	NextFrameTimestamp() Timestamp
+	// Reset resets the General-Purpose sequence counter to 0 upon session (re-)authentication.
+	Reset()
 	Mode() string
 }
 
@@ -34,6 +40,14 @@ func NewGeneralPurposeClock() *GeneralPurposeClock {
 
 func (c *GeneralPurposeClock) Mode() string {
 	return "general_purpose"
+}
+
+func (c *GeneralPurposeClock) Reset() {
+	c.seq.Store(0)
+}
+
+func (c *GeneralPurposeClock) TickFrame() Timestamp {
+	return c.NextFrameTimestamp()
 }
 
 func (c *GeneralPurposeClock) NextFrameTimestamp() Timestamp {

@@ -13,7 +13,6 @@ type SpectrumAnalyzer struct {
 	im   [SpectrumBins]float64
 	cosT [SpectrumBins / 2]float64
 	sinT [SpectrumBins / 2]float64
-	out  [SpectrumBins]int
 }
 
 func NewSpectrumAnalyzer() *SpectrumAnalyzer {

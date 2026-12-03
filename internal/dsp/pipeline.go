@@ -14,6 +14,8 @@ const (
 	FrameDurationMs    = 20
 	IntermediateFrame  = IntermediateRateHz / (1000 / FrameDurationMs) // 960 samples
 	AudioFrameSamples  = AudioRateHz / (1000 / FrameDurationMs)        // 160 samples
+	noiseSubFrames     = 4                                             // 5 ms sub-frame noise evaluation
+	noiseSubLen        = IntermediateFrame / noiseSubFrames            // 240 samples @ 48 kHz
 	steDelayFrames     = 4                                             // 80 ms audio lookahead for squelch-tail elimination
 	steFadeSamples     = 16                                            // 2 ms smooth ramp-down on sudden noise mute
 )
@@ -61,17 +63,24 @@ type Pipeline struct {
 	prevIQ     complex64
 	discGain   float64
 
-	// Out-of-band noise measurement bandpass (5-10 kHz @ 48 kHz)
-	noiseBPF1 Biquad
-	noiseBPF2 Biquad
+	// Out-of-band noise measurement: steep 6th-order Butterworth HPF (>5.8 kHz) + 11 kHz LPF @ 48 kHz
+	noiseHPF HighPass6th
+	noiseLPF Biquad
 
-	// Voice path filters (@ 8 kHz)
-	voiceHPF1  Biquad
-	voiceHPF2  Biquad
+	// Voice path filters (@ 8 kHz): true 6th-order Butterworth CTCSS HPF + optional notch + matched de-emphasis
+	voiceHPF   HighPass6th
 	ctcssNotch Biquad
 	useNotch   bool
 	deemph     DeemphasisFilter
 	leveler    *AudioLeveler
+
+	// Live host option flag overrides (from AllStarLink chan_voter Payload Type 0)
+	hostFlagsActive atomic.Bool
+	hostFlatAudio   atomic.Bool
+	hostNoPLFilter  atomic.Bool
+
+	// Smooth peak-hold ballistics for VoicePeakDevHz meter
+	voicePeakHoldHz float64
 
 	ctcss   *CTCSSDetector
 	squelch *Squelch
@@ -105,13 +114,28 @@ func NewPipeline(iqRateHz int, dspCfg config.DSPConfig, sqCfg config.SquelchConf
 	iqDecimFactor := iqRateHz / IntermediateRateHz
 	audioDecimFactor := IntermediateRateHz / AudioRateHz // 6
 
-	// Channel single-sided cutoff tailored to NBFM Carson bandwidth (~8 kHz for 25 kHz channel).
-	chanCutoff := dspCfg.ChannelBWHz * 0.65
+	// Channel single-sided cutoff tailored to NBFM Carson bandwidth + out-of-band noise headroom
+	// (~9.4 kHz for 25 kHz channel so the >5.8 kHz discriminator noise detector has clean passband).
+	chanCutoff := dspCfg.ChannelBWHz * 0.75
 	if chanCutoff < 4500 {
 		chanCutoff = 4500
 	}
 	if chanCutoff > 16000 {
 		chanCutoff = 16000
+	}
+
+	// Out-of-band noise HPF corner: 5.8 kHz for standard 25 kHz FM (>34 dB voice rejection @ 3 kHz),
+	// scaled proportionally for narrowband 12.5 kHz channels so noise energy stays inside IF BW.
+	noiseHPFHz := 5800.0
+	if chanCutoff < 7800.0 {
+		noiseHPFHz = chanCutoff * 0.72
+		if noiseHPFHz < 4000.0 {
+			noiseHPFHz = 4000.0
+		}
+	}
+	noiseLPFHz := math.Min(12000.0, chanCutoff*1.25)
+	if noiseLPFHz < noiseHPFHz+1500.0 {
+		noiseLPFHz = noiseHPFHz + 1500.0
 	}
 
 	// Discriminator radians -> normalized [-1, +1] at max_deviation_hz.
@@ -136,11 +160,9 @@ func NewPipeline(iqRateHz int, dspCfg config.DSPConfig, sqCfg config.SquelchConf
 		iqDecim:    NewComplexDecimator(iqDecimFactor, chanCutoff, float64(iqRateHz)),
 		audioDecim: NewRealDecimator(audioDecimFactor, 3400.0, float64(IntermediateRateHz)),
 		discGain:   1.0 / maxDevRad,
-		// 7.5 kHz center, Q=1.5 -> ~5.0–10.0 kHz passband above voice audio.
-		noiseBPF1:  NewBandPassBiquad(7500.0, float64(IntermediateRateHz), 1.5),
-		noiseBPF2:  NewBandPassBiquad(7500.0, float64(IntermediateRateHz), 1.5),
-		voiceHPF1:  NewHighPassBiquad(hpfCutoff, float64(AudioRateHz), 0.7071),
-		voiceHPF2:  NewHighPassBiquad(hpfCutoff, float64(AudioRateHz), 0.7071),
+		noiseHPF:   NewHighPass6th(noiseHPFHz, float64(IntermediateRateHz)),
+		noiseLPF:   NewLowPassBiquad(noiseLPFHz, float64(IntermediateRateHz), 0.7071),
+		voiceHPF:   NewHighPass6th(hpfCutoff, float64(AudioRateHz)),
 		ctcssNotch: notch,
 		useNotch:   useNotch,
 		deemph:     NewDeemphasisFilter(float64(AudioRateHz), 750e-6),
@@ -179,6 +201,48 @@ func (p *Pipeline) SetAudioGain(gain float64) {
 // so RF gain changes or calibrations never leave the squelch noise floor skewed.
 func (p *Pipeline) ResetSquelchNoiseFloor() {
 	p.resetSquelch.Store(true)
+}
+
+// SetHostAudioFlags dynamically applies AllStarLink chan_voter Payload Type 0 option flags
+// (FlatAudio = bypass de-emphasis, NoPLFilter = bypass sub-audible HPF/notch).
+func (p *Pipeline) SetHostAudioFlags(flatAudio, noPLFilter bool) {
+	p.hostFlatAudio.Store(flatAudio)
+	p.hostNoPLFilter.Store(noPLFilter)
+	p.hostFlagsActive.Store(true)
+}
+
+// ClearHostAudioFlags reverts voice conditioning back to the local TOML DSP settings.
+func (p *Pipeline) ClearHostAudioFlags() {
+	p.hostFlagsActive.Store(false)
+}
+
+// fastAtan2 computes a 5-term minimax polynomial approximation to math.Atan2(y, x)
+// with < 1.2e-5 rad peak error (< -95 dB FM distortion) and ~3-4x lower CPU cost on ARM.
+func fastAtan2(y, x float64) float64 {
+	if x == 0 && y == 0 {
+		return 0
+	}
+	absX := math.Abs(x)
+	absY := math.Abs(y)
+	if absY <= absX {
+		z := y / x
+		z2 := z * z
+		a := z * (0.9998660 + z2*(-0.3302995+z2*(0.1801410+z2*(-0.0851330+0.0208351*z2))))
+		if x < 0 {
+			if y >= 0 {
+				return a + math.Pi
+			}
+			return a - math.Pi
+		}
+		return a
+	}
+	z := x / y
+	z2 := z * z
+	a := z * (0.9998660 + z2*(-0.3302995+z2*(0.1801410+z2*(-0.0851330+0.0208351*z2))))
+	if y > 0 {
+		return math.Pi/2.0 - a
+	}
+	return -math.Pi/2.0 - a
 }
 
 // IQFrameLen returns the exact number of input IQ samples expected per 20 ms ProcessFrame call.
@@ -260,9 +324,12 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 	res.SpectrumDB = p.lastSpectrum
 	res.SpectrumSpanHz = IntermediateRateHz
 
-	// 2. Measure channel IQ power (carrier level) & run quadrature FM discriminator + noise BPF.
+	// 2. Measure channel IQ power (carrier level) & run quadrature FM discriminator + steep noise HPF.
+	// Also track 5 ms sub-frame noise peaks for dual-timescale fast-unkey detection.
 	var iqPowerSum float64
 	var noisePowerSum float64
+	var subPow [noiseSubFrames]float64
+	var subCnt [noiseSubFrames]int
 	prev := p.prevIQ
 	for i := 0; i < n48; i++ {
 		cur := p.iq48k[i]
@@ -275,19 +342,35 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 		pIm := float64(imag(prev))
 		prodRe := re*pRe + im*pIm
 		prodIm := im*pRe - re*pIm
-		dphi := math.Atan2(prodIm, prodRe) * p.discGain
+		dphi := fastAtan2(prodIm, prodRe) * p.discGain
 		prev = cur
 
 		p.disc48k[i] = float32(dphi)
 
-		// Out-of-band discriminator noise (5-10 kHz) for FM quieting / "squaly".
-		nb := p.noiseBPF2.Process(p.noiseBPF1.Process(dphi))
-		noisePowerSum += nb * nb
+		// Out-of-band discriminator noise (>5.8 kHz 6th-order HPF + LPF) for FM quieting / "squaly".
+		nb := p.noiseLPF.Process(p.noiseHPF.Process(dphi))
+		nb2 := nb * nb
+		noisePowerSum += nb2
+		sf := i / noiseSubLen
+		if sf >= noiseSubFrames {
+			sf = noiseSubFrames - 1
+		}
+		subPow[sf] += nb2
+		subCnt[sf]++
 	}
 	p.prevIQ = prev
 
 	carrierDBFS := 10.0 * math.Log10(iqPowerSum/float64(n48)+1e-12)
 	noisePowerDB := 10.0 * math.Log10(noisePowerSum/float64(n48)+1e-12)
+	maxSubNoiseDB := noisePowerDB
+	for sf := 0; sf < noiseSubFrames; sf++ {
+		if subCnt[sf] > 0 {
+			db := 10.0 * math.Log10(subPow[sf]/float64(subCnt[sf])+1e-12)
+			if db > maxSubNoiseDB {
+				maxSubNoiseDB = db
+			}
+		}
+	}
 	res.ADCClipped = res.ADCClipPercent >= 0.5 || carrierDBFS > -1.0
 
 	// 3. Decimate discriminator 48 kHz -> 8 kHz (includes 3.4 kHz voice anti-alias LPF).
@@ -296,41 +379,62 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 	// 4. CTCSS Goertzel tone detection on pre-HPF 8 kHz discriminator audio.
 	res.CTCSS = p.ctcss.Process(p.audio8k[:n8])
 
-	// 5. Update combined carrier + FM quieting ("squaly") + CTCSS squelch & RSSI.
-	if p.resetSquelch.Swap(false) {
-		p.squelch.ResetNoiseFloor()
+	// 5. Voice audio conditioning: 6th-order Butterworth 300 Hz HPF + CTCSS notch + optional
+	// matched pole-zero 750 us de-emphasis + gain. Compute 300-3400 Hz voice RMS here so
+	// clean-room BEW can gate RSSI updates against loud modulation splatter.
+	applyDeemph := p.cfgDSP.Deemphasis
+	bypassPLFilter := false
+	if p.hostFlagsActive.Load() {
+		applyDeemph = !p.hostFlatAudio.Load()
+		bypassPLFilter = p.hostNoPLFilter.Load()
 	}
-	res.Squelch = p.squelch.Update(carrierDBFS, noisePowerDB, res.CTCSS)
 
-	// 6. Voice audio conditioning: 300 Hz HPF + CTCSS notch + optional 750 us de-emphasis + gain.
-	// Keep raw unclipped float64 samples through the STE ring so the voice AGC/soft-limiter
-	// sees true over-deviated amplitude (>1.0) and reduces it smoothly without hard clipping.
 	audioGain := math.Float64frombits(p.audioGainBits.Load())
 	if audioGain <= 0 {
 		audioGain = 1.0
 	}
 	var curFrame delayedAudioFrame
-	curFrame.clean = res.Squelch.RawClean
 	var rawMeanSum float64
+	var voicePowSum float64
 	var voicePeakNorm float64
 	for i := 0; i < n8; i++ {
 		rawV := float64(p.audio8k[i])
 		rawMeanSum += rawV
-		v := p.voiceHPF2.Process(p.voiceHPF1.Process(rawV))
+		hp := p.voiceHPF.Process(rawV)
 		if p.useNotch {
-			v = p.ctcssNotch.Process(v)
+			hp = p.ctcssNotch.Process(hp)
 		}
-		if a := math.Abs(v); a > voicePeakNorm {
+		voicePowSum += hp * hp
+		if a := math.Abs(hp); a > voicePeakNorm {
 			voicePeakNorm = a
 		}
-		if p.cfgDSP.Deemphasis {
+		v := hp
+		if bypassPLFilter {
+			v = rawV
+		}
+		if applyDeemph {
 			v = p.deemph.Process(v)
 		}
 		v *= audioGain
 		curFrame.samples[i] = v
 	}
+	voiceBandRMS := math.Sqrt(voicePowSum/float64(n8) + 1e-12)
 	curFrame.voicePeakHz = voicePeakNorm * p.cfgDSP.MaxDeviationHz
 	curFrame.freqOffHz = (rawMeanSum / float64(n8)) * p.cfgDSP.MaxDeviationHz
+
+	// 6. Update combined carrier + FM quieting ("squaly") + BEW + dual-timescale squelch & RSSI.
+	if p.resetSquelch.Swap(false) {
+		p.squelch.ResetNoiseFloor()
+	}
+	res.Squelch = p.squelch.UpdateDetailed(SquelchInput{
+		CarrierDBFS:   carrierDBFS,
+		NoisePowerDB:  noisePowerDB,
+		MaxSubNoiseDB: maxSubNoiseDB,
+		HasSubNoise:   true,
+		VoiceRMS:      voiceBandRMS,
+		CTCSS:         res.CTCSS,
+	})
+	curFrame.clean = res.Squelch.RawClean
 
 	// 7. Squelch-Tail Eliminator (STE): delay audio by 80 ms (4 frames) so instantaneous
 	// unsmoothed unkey noise spikes mute output BEFORE the crash ever reaches the speaker/voter.
@@ -342,7 +446,12 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 	speechActive := false
 	if !p.gatedAudio {
 		outSamples = curFrame.samples
-		res.VoicePeakDevHz = curFrame.voicePeakHz
+		if curFrame.voicePeakHz > p.voicePeakHoldHz {
+			p.voicePeakHoldHz = curFrame.voicePeakHz
+		} else {
+			p.voicePeakHoldHz = 0.93*p.voicePeakHoldHz + 0.07*curFrame.voicePeakHz
+		}
+		res.VoicePeakDevHz = p.voicePeakHoldHz
 		res.FreqOffsetHz = curFrame.freqOffHz
 		p.wasUnmuted = true
 		speechActive = true
@@ -350,14 +459,20 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 		allowAudio := res.Squelch.SquelchOpen && res.Squelch.RawClean && oldest.clean
 		if allowAudio {
 			outSamples = oldest.samples
-			res.VoicePeakDevHz = oldest.voicePeakHz
+			if oldest.voicePeakHz > p.voicePeakHoldHz {
+				p.voicePeakHoldHz = oldest.voicePeakHz
+			} else {
+				p.voicePeakHoldHz = 0.93*p.voicePeakHoldHz + 0.07*oldest.voicePeakHz
+			}
+			res.VoicePeakDevHz = p.voicePeakHoldHz
 			res.FreqOffsetHz = oldest.freqOffHz
 			p.wasUnmuted = true
 			speechActive = true
 		} else {
-			if res.Squelch.SquelchOpen {
+			if res.Squelch.SquelchOpen || res.Squelch.FastUnkey {
 				res.TailMuted = true
 			}
+			p.voicePeakHoldHz = 0
 			// Smooth 2 ms fade-out from pre-crash clean audio at current AGC level to avoid a click.
 			if p.wasUnmuted && oldest.clean {
 				prevScale := math.Pow(10.0, p.leveler.GainDB()/20.0)

@@ -81,7 +81,7 @@ sdr-voter --backend rtl_tcp --rtl-tcp 192.0.2.50:1234 --freq 146340000 --ctcss 1
 make build
 make test
 make cross-all
-make package VERSION=v0.2.22
+make package VERSION=v0.3.0
 ```
 
 ## Credits, Data Licenses & Acknowledgments

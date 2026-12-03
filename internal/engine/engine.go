@@ -189,6 +189,18 @@ func (e *Engine) Start(cfg config.Config) error {
 			e.setError(err.Error())
 			return err
 		}
+		if cfg.Voter.FollowHostFlags {
+			voterCli.SetHostFlagsCallback(func(connected bool, flags uint8) {
+				if connected {
+					pipeline.SetHostAudioFlags(
+						flags&voter.FlagFlatAudio != 0,
+						flags&voter.FlagNoSubAudibleHPF != 0,
+					)
+				} else {
+					pipeline.ClearHostAudioFlags()
+				}
+			})
+		}
 	}
 
 	var gainCtrl sdr.GainController
@@ -347,19 +359,23 @@ func (e *Engine) runLoop(
 			return
 		}
 
+		// Advance the 20 ms frame sequence clock on every DSP frame regardless of squelch state
+		// (required by VOTER Protocol v1.0 General-Purpose mode).
+		frameTS := clock.TickFrame()
+
 		// Stream 20 ms G.711 mu-law + RSSI frames to chan_voter when squelch/PL is open
 		// (unless a manual/auto parrot playback clip is currently transmitting over voter).
-		// Send one closing RSSI=0 frame on squelch close so chan_voter drops COR cleanly.
+		// Send a closing RSSI=0 frame on squelch close, or continuously when host sets SendAudioAlways.
 		if voterCli != nil && !e.isVoterPlaying() {
 			if res.Squelch.SquelchOpen {
 				_ = voterCli.SendAudioFrame(voter.Frame{
-					Timestamp: clock.NextFrameTimestamp(),
+					Timestamp: frameTS,
 					RSSI:      res.Squelch.RSSI,
 					Mulaw:     res.Mulaw,
 				})
-			} else if prevSquelchOpen {
+			} else if prevSquelchOpen || voterCli.SendAudioAlways() {
 				var quiet voter.Frame
-				quiet.Timestamp = clock.NextFrameTimestamp()
+				quiet.Timestamp = frameTS
 				quiet.RSSI = 0
 				for i := range quiet.Mulaw {
 					quiet.Mulaw[i] = 0xFF // mu-law silence
@@ -402,6 +418,8 @@ func (e *Engine) runLoop(
 			CTCSSMatched:       res.CTCSS.Matched,
 			SquelchOpen:        res.Squelch.SquelchOpen,
 			TailMuted:          res.TailMuted,
+			FastUnkey:          res.Squelch.FastUnkey,
+			RSSIHeld:           res.Squelch.RSSIHeld,
 			RSSI:               res.Squelch.RSSI,
 			AudioRMSDBFS:       res.AudioRMSDBFS,
 			PreAGCAudioRMSDBFS: res.PreAGCAudioRMSDBFS,

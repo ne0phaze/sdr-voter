@@ -204,3 +204,262 @@ func TestUDPClientPacesBurstFramesAt20ms(t *testing.T) {
 		t.Fatalf("expected 4 burst frames to be paced over ~60 ms, got %v", span)
 	}
 }
+
+func TestUDPClientPingResponderAndType2KeepaliveWithGPS(t *testing.T) {
+	srvAddr, err := net.ResolveUDPAddr("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	srvConn, err := net.ListenUDP("udp4", srvAddr)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer srvConn.Close()
+
+	const (
+		hostChallenge  = "555444333"
+		hostPassword   = "hostpw"
+		clientPassword = "clipw"
+	)
+	expectedClientDigest := ComputeDigest(hostChallenge, clientPassword)
+
+	pingEchoed := make(chan []byte, 1)
+	gpsKeepalive := make(chan []byte, 1)
+	pingSent := false
+
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			_ = srvConn.SetReadDeadline(time.Now().Add(4 * time.Second))
+			n, peer, err := srvConn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if n < HeaderSize {
+				continue
+			}
+			cliChall := cString(buf[8:18])
+			digest := binary.BigEndian.Uint32(buf[18:22])
+			ptype := binary.BigEndian.Uint16(buf[22:24])
+			hostDig := ComputeDigest(cliChall, hostPassword)
+
+			if ptype == PayloadAuthFlags && digest == 0 {
+				var resp [authPacketSize]byte
+				copy(resp[8:17], hostChallenge)
+				binary.BigEndian.PutUint32(resp[18:22], hostDig)
+				binary.BigEndian.PutUint16(resp[22:24], PayloadAuthFlags)
+				resp[24] = FlagGeneralPurpose | FlagFlatAudio
+				_, _ = srvConn.WriteToUDP(resp[:], peer)
+				continue
+			}
+			if ptype == PayloadAuthFlags && digest == expectedClientDigest && !pingSent {
+				pingSent = true
+				// Send a Payload Type 5 PING packet to the authenticated client.
+				payload := []byte("voter-ping-test-payload-12345")
+				pkt := make([]byte, HeaderSize+len(payload))
+				copy(pkt[8:17], hostChallenge)
+				binary.BigEndian.PutUint32(pkt[18:22], hostDig)
+				binary.BigEndian.PutUint16(pkt[22:24], PayloadPing)
+				copy(pkt[HeaderSize:], payload)
+				_, _ = srvConn.WriteToUDP(pkt, peer)
+				continue
+			}
+			if ptype == PayloadPing && digest == expectedClientDigest {
+				cp := make([]byte, n)
+				copy(cp, buf[:n])
+				select {
+				case pingEchoed <- cp:
+				default:
+				}
+			}
+			if ptype == PayloadGPSInfo && digest == expectedClientDigest {
+				cp := make([]byte, n)
+				copy(cp, buf[:n])
+				select {
+				case gpsKeepalive <- cp:
+				default:
+				}
+			}
+		}
+	}()
+
+	var flagEvents []uint8
+	flagCh := make(chan uint8, 4)
+	cfg := config.VoterConfig{
+		Enabled:         true,
+		Host:            "127.0.0.1",
+		Port:            srvConn.LocalAddr().(*net.UDPAddr).Port,
+		ClientPassword:  clientPassword,
+		HostPassword:    hostPassword,
+		GeneralPurpose:  true,
+		FollowHostFlags: true,
+		DSCP:            48,
+		GPSLat:          "4807.04N",
+		GPSLon:          "01131.00E",
+		GPSElev:         "545.4",
+	}
+	client, err := NewUDPClient(cfg, timing.NewGeneralPurposeClock())
+	if err != nil {
+		t.Fatalf("NewUDPClient: %v", err)
+	}
+	defer client.Close()
+	client.SetHostFlagsCallback(func(connected bool, flags uint8) {
+		if connected {
+			select {
+			case flagCh <- flags:
+			default:
+			}
+		}
+	})
+
+	select {
+	case fl := <-flagCh:
+		flagEvents = append(flagEvents, fl)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for host flags callback")
+	}
+	if len(flagEvents) == 0 || flagEvents[0]&FlagFlatAudio == 0 {
+		t.Fatalf("expected FlagFlatAudio propagated via callback, got %v", flagEvents)
+	}
+
+	select {
+	case pkt := <-pingEchoed:
+		gotPayload := string(pkt[HeaderSize:])
+		if gotPayload != "voter-ping-test-payload-12345" {
+			t.Fatalf("unexpected PING echo payload: %q", gotPayload)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Payload Type 5 PING echo")
+	}
+
+	select {
+	case pkt := <-gpsKeepalive:
+		if len(pkt) != gpsPacketSize {
+			t.Fatalf("expected %d-byte Payload Type 2 GPS keepalive, got %d", gpsPacketSize, len(pkt))
+		}
+		if lat := cString(pkt[24:33]); lat != "4807.04N" {
+			t.Fatalf("unexpected GPS lat field: %q", lat)
+		}
+		if lon := cString(pkt[33:43]); lon != "01131.00E" {
+			t.Fatalf("unexpected GPS lon field: %q", lon)
+		}
+		if elev := cString(pkt[43:50]); elev != "545.4" {
+			t.Fatalf("unexpected GPS elev field: %q", elev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Payload Type 2 keep-alive")
+	}
+
+	var st Status
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		st = client.Status()
+		if st.PingsResponded >= 1 && st.KeepalivesSent >= 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if st.PingsResponded < 1 || st.KeepalivesSent < 1 {
+		t.Fatalf("expected PingsResponded>=1 and KeepalivesSent>=1, got %+v", st)
+	}
+}
+
+func TestUDPClientHostChallengeRotationResetsClock(t *testing.T) {
+	srvAddr, err := net.ResolveUDPAddr("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	srvConn, err := net.ListenUDP("udp4", srvAddr)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer srvConn.Close()
+
+	const (
+		hostChall1     = "111111111"
+		hostChall2     = "222222222"
+		hostPassword   = "hostpw"
+		clientPassword = "clipw"
+	)
+	dig1 := ComputeDigest(hostChall1, clientPassword)
+	dig2 := ComputeDigest(hostChall2, clientPassword)
+
+	reauthDone := make(chan struct{}, 1)
+	rotated := false
+
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			_ = srvConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			n, peer, err := srvConn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if n < HeaderSize {
+				continue
+			}
+			cliChall := cString(buf[8:18])
+			digest := binary.BigEndian.Uint32(buf[18:22])
+			ptype := binary.BigEndian.Uint16(buf[22:24])
+			hostDig := ComputeDigest(cliChall, hostPassword)
+
+			if ptype == PayloadAuthFlags && digest == 0 && !rotated {
+				var resp [authPacketSize]byte
+				copy(resp[8:17], hostChall1)
+				binary.BigEndian.PutUint32(resp[18:22], hostDig)
+				binary.BigEndian.PutUint16(resp[22:24], PayloadAuthFlags)
+				resp[24] = FlagGeneralPurpose
+				_, _ = srvConn.WriteToUDP(resp[:], peer)
+				continue
+			}
+			if ptype == PayloadAuthFlags && digest == dig1 && !rotated {
+				// Simulate host restart with a brand new challenge!
+				rotated = true
+				var resp [authPacketSize]byte
+				copy(resp[8:17], hostChall2)
+				binary.BigEndian.PutUint32(resp[18:22], hostDig)
+				binary.BigEndian.PutUint16(resp[22:24], PayloadAuthFlags)
+				resp[24] = FlagGeneralPurpose
+				_, _ = srvConn.WriteToUDP(resp[:], peer)
+				continue
+			}
+			if ptype == PayloadAuthFlags && digest == dig2 {
+				select {
+				case reauthDone <- struct{}{}:
+				default:
+				}
+				return
+			}
+		}
+	}()
+
+	clk := timing.NewGeneralPurposeClock()
+	for i := 0; i < 50; i++ {
+		clk.TickFrame()
+	}
+
+	cfg := config.VoterConfig{
+		Enabled:        true,
+		Host:           "127.0.0.1",
+		Port:           srvConn.LocalAddr().(*net.UDPAddr).Port,
+		ClientPassword: clientPassword,
+		HostPassword:   hostPassword,
+		GeneralPurpose: true,
+	}
+	client, err := NewUDPClient(cfg, clk)
+	if err != nil {
+		t.Fatalf("NewUDPClient: %v", err)
+	}
+	defer client.Close()
+
+	select {
+	case <-reauthDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for client to re-authenticate after host challenge rotation")
+	}
+
+	// Clock must have been reset to 0 on challenge rotation (next tick == 1).
+	if ts := clk.TickFrame(); ts.FracOrSeq != 1 {
+		t.Fatalf("expected GeneralPurposeClock reset to 0 on re-auth (next seq=1), got %d", ts.FracOrSeq)
+	}
+}

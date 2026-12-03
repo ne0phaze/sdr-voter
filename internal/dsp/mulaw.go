@@ -6,6 +6,34 @@ const (
 	mulawClip = 32635
 )
 
+// mulawExpLUT maps (biasedPCM >> 7) & 0xFF to the G.711 3-bit exponent in O(1) without branching.
+var mulawExpLUT [256]byte
+
+func init() {
+	for i := 0; i < 256; i++ {
+		var exp byte
+		switch {
+		case i >= 128:
+			exp = 7
+		case i >= 64:
+			exp = 6
+		case i >= 32:
+			exp = 5
+		case i >= 16:
+			exp = 4
+		case i >= 8:
+			exp = 3
+		case i >= 4:
+			exp = 2
+		case i >= 2:
+			exp = 1
+		default:
+			exp = 0
+		}
+		mulawExpLUT[i] = exp
+	}
+}
+
 // LinearToMulaw encodes a single 16-bit signed linear PCM sample into an 8-bit G.711 mu-law byte.
 func LinearToMulaw(sample int16) byte {
 	sign := byte(0)
@@ -19,10 +47,7 @@ func LinearToMulaw(sample int16) byte {
 	}
 	pcm += mulawBias
 
-	exponent := byte(7)
-	for expMask := 0x4000; (pcm&expMask) == 0 && exponent > 0; expMask >>= 1 {
-		exponent--
-	}
+	exponent := mulawExpLUT[(pcm>>7)&0xFF]
 	mantissa := byte((pcm >> (exponent + 3)) & 0x0F)
 	return ^(sign | (exponent << 4) | mantissa)
 }

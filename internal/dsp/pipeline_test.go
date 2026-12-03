@@ -503,3 +503,230 @@ func TestPipelineOverDrivenAudioSoftLimitsWithoutHardClipping(t *testing.T) {
 		t.Fatalf("expected negative AudioAGCGainDB (< -3 dB) on 7.5 kHz over-driven signal, got %.2f dB", last.AudioAGCGainDB)
 	}
 }
+
+func TestDualTimescaleFastUnkeyStrongVsWeak(t *testing.T) {
+	cfg := config.Default().Squelch
+	cfg.Mode = "noise"
+	cfg.HangMs = 250 // 13 frames
+	cfg.FastUnkey = true
+	cfg.FastUnkeyMinDB = 16.0
+
+	// 1. Strong full-quieting signal (~25 dB quieting): must fast-unkey immediately on abrupt noise burst.
+	sqStrong := dsp.NewSquelch(cfg)
+	// Seed open noise floor at -2 dB.
+	for i := 0; i < 5; i++ {
+		sqStrong.UpdateDetailed(dsp.SquelchInput{CarrierDBFS: -80, NoisePowerDB: -2.0, MaxSubNoiseDB: -2.0, HasSubNoise: true})
+	}
+	// Hold strong carrier (~25 dB quieting) for 6 frames so 60 ms history is populated.
+	var st dsp.SquelchState
+	for i := 0; i < 6; i++ {
+		st = sqStrong.UpdateDetailed(dsp.SquelchInput{CarrierDBFS: -25, NoisePowerDB: -27.0, MaxSubNoiseDB: -26.5, HasSubNoise: true})
+	}
+	if !st.SquelchOpen {
+		t.Fatalf("expected squelch open on strong signal, got %+v", st)
+	}
+	// Abrupt unkey: sub-frame noise spikes back to -2 dB.
+	unkey := sqStrong.UpdateDetailed(dsp.SquelchInput{CarrierDBFS: -80, NoisePowerDB: -2.5, MaxSubNoiseDB: -2.0, HasSubNoise: true})
+	if unkey.SquelchOpen || !unkey.FastUnkey || unkey.RSSI != 0 {
+		t.Fatalf("expected immediate fast-unkey COR drop on strong signal, got %+v", unkey)
+	}
+
+	// 2. Weak mobile signal (~10 dB quieting < 16 dB): brief fade must hold open through hang window.
+	sqWeak := dsp.NewSquelch(cfg)
+	for i := 0; i < 5; i++ {
+		sqWeak.UpdateDetailed(dsp.SquelchInput{CarrierDBFS: -80, NoisePowerDB: -2.0, MaxSubNoiseDB: -2.0, HasSubNoise: true})
+	}
+	for i := 0; i < 6; i++ {
+		st = sqWeak.UpdateDetailed(dsp.SquelchInput{CarrierDBFS: -45, NoisePowerDB: -12.0, MaxSubNoiseDB: -11.5, HasSubNoise: true})
+	}
+	if !st.SquelchOpen {
+		t.Fatalf("expected squelch open on weak signal, got %+v", st)
+	}
+	fade := sqWeak.UpdateDetailed(dsp.SquelchInput{CarrierDBFS: -80, NoisePowerDB: -2.5, MaxSubNoiseDB: -2.0, HasSubNoise: true})
+	if !fade.SquelchOpen || fade.FastUnkey {
+		t.Fatalf("expected weak signal fade to ride through hang window without fast-unkey, got %+v", fade)
+	}
+}
+
+func TestBEWSpeechGatedRSSIHold(t *testing.T) {
+	cfg := config.Default().Squelch
+	cfg.Mode = "noise"
+	cfg.RSSIBewMode = "normal"
+	cfg.FastUnkey = false
+
+	sq := dsp.NewSquelch(cfg)
+	for i := 0; i < 5; i++ {
+		sq.UpdateDetailed(dsp.SquelchInput{CarrierDBFS: -80, NoisePowerDB: -2.0})
+	}
+	// Quiet carrier settles at 24 dB quieting.
+	var base dsp.SquelchState
+	for i := 0; i < 8; i++ {
+		base = sq.UpdateDetailed(dsp.SquelchInput{CarrierDBFS: -25, NoisePowerDB: -26.0, VoiceRMS: 0.01})
+	}
+	if !base.SquelchOpen || base.RSSI < 180 {
+		t.Fatalf("expected strong baseline RSSI >= 180, got %+v", base)
+	}
+
+	// Loud speech syllable splashes +12 dB noise into out-of-band detector: BEW must hold RSSI steady!
+	duringSpeech := sq.UpdateDetailed(dsp.SquelchInput{CarrierDBFS: -25, NoisePowerDB: -14.0, VoiceRMS: 0.30})
+	if !duringSpeech.RSSIHeld {
+		t.Fatalf("expected RSSIHeld=true during loud voice modulation, got %+v", duringSpeech)
+	}
+	if int(base.RSSI)-int(duringSpeech.RSSI) > 5 {
+		t.Fatalf("expected BEW to prevent voice-induced RSSI drop: baseline=%d duringSpeech=%d", base.RSSI, duringSpeech.RSSI)
+	}
+}
+
+func TestRTCMCompatRSSICurveMonotonic(t *testing.T) {
+	cfg := config.Default().Squelch
+	cfg.Mode = "noise"
+	cfg.RSSIBewMode = "off"
+	cfg.RSSICurve = "rtcm_compat"
+	cfg.AttackMs = 20
+
+	var prev uint8
+	for _, q := range []float64{7.0, 10.0, 14.0, 18.0, 24.0, 32.0} {
+		sq := dsp.NewSquelch(cfg)
+		for i := 0; i < 5; i++ {
+			sq.Update(-80, -2.0, dsp.CTCSSResult{})
+		}
+		var st dsp.SquelchState
+		for i := 0; i < 10; i++ {
+			st = sq.Update(-25, -2.0-q, dsp.CTCSSResult{})
+		}
+		if !st.SquelchOpen || st.RSSI < 1 {
+			t.Fatalf("quieting %.1f dB: expected open with RSSI >= 1, got %+v", q, st)
+		}
+		if st.RSSI <= prev {
+			t.Fatalf("expected strictly increasing rtcm_compat RSSI at %.1f dB: prev=%d cur=%d", q, prev, st.RSSI)
+		}
+		prev = st.RSSI
+	}
+	// At 32 dB quieting, RTCM hybrid curve should be near top of range (>220).
+	if prev < 220 {
+		t.Fatalf("expected high rtcm_compat RSSI at 32 dB quieting, got %d", prev)
+	}
+}
+
+func TestDeemphasisMatchedPoleZeroAccuracy(t *testing.T) {
+	const sr = 8000.0
+	const tau = 750e-6
+
+	measureGainDB := func(freqHz float64) float64 {
+		f := dsp.NewDeemphasisFilter(sr, tau)
+		var sumSq float64
+		const settle = 800
+		const meas = 800
+		for i := 0; i < settle+meas; i++ {
+			x := math.Sin(2.0 * math.Pi * freqHz * float64(i) / sr)
+			y := f.Process(x)
+			if i >= settle {
+				sumSq += y * y
+			}
+		}
+		rms := math.Sqrt(sumSq / float64(meas))
+		// Input sine RMS is 1/sqrt(2)
+		return 20.0 * math.Log10(rms*math.Sqrt2)
+	}
+
+	g1k := measureGainDB(1000.0)
+	if math.Abs(g1k) > 0.2 {
+		t.Fatalf("expected 0 dB unity gain at 1000 Hz, got %.2f dB", g1k)
+	}
+	for _, tc := range []struct {
+		freq   float64
+		wantDB float64
+	}{
+		{300.0, 8.62},
+		{2000.0, -5.88},
+		{3200.0, -9.93},
+	} {
+		got := measureGainDB(tc.freq)
+		if math.Abs(got-tc.wantDB) > 0.45 {
+			t.Fatalf("de-emphasis at %.0f Hz: got %.2f dB, want %.2f dB (+/-0.45 dB)", tc.freq, got, tc.wantDB)
+		}
+	}
+}
+
+func TestHighPass6thOrderRejectsCTCSSAndPassesVoice(t *testing.T) {
+	const sr = 8000.0
+	measureDB := func(freqHz float64) float64 {
+		f := dsp.NewHighPass6th(300.0, sr)
+		var sumSq float64
+		const settle = 1200
+		const meas = 800
+		for i := 0; i < settle+meas; i++ {
+			x := math.Sin(2.0 * math.Pi * freqHz * float64(i) / sr)
+			y := f.Process(x)
+			if i >= settle {
+				sumSq += y * y
+			}
+		}
+		return 20.0 * math.Log10(math.Sqrt(sumSq/float64(meas))*math.Sqrt2+1e-12)
+	}
+
+	if db100 := measureDB(100.0); db100 > -50.0 {
+		t.Fatalf("expected 6th-order 300 Hz HPF to attenuate 100 Hz below -50 dB, got %.1f dB", db100)
+	}
+	if db500 := measureDB(500.0); math.Abs(db500) > 0.5 {
+		t.Fatalf("expected 6th-order 300 Hz HPF passband flat at 500 Hz (+/-0.5 dB), got %.2f dB", db500)
+	}
+}
+
+func TestMulawLUTMatchesITUReferenceExhaustive(t *testing.T) {
+	refEncode := func(sample int16) byte {
+		sign := byte(0)
+		pcm := int(sample)
+		if pcm < 0 {
+			sign = 0x80
+			pcm = -pcm
+		}
+		if pcm > 32635 {
+			pcm = 32635
+		}
+		pcm += 0x84
+		exp := byte(7)
+		for mask := 0x4000; (pcm&mask) == 0 && exp > 0; mask >>= 1 {
+			exp--
+		}
+		mant := byte((pcm >> (exp + 3)) & 0x0F)
+		return ^(sign | (exp << 4) | mant)
+	}
+	for s := -32768; s <= 32767; s++ {
+		got := dsp.LinearToMulaw(int16(s))
+		want := refEncode(int16(s))
+		if got != want {
+			t.Fatalf("mulaw mismatch at %d: got 0x%02x want 0x%02x", s, got, want)
+		}
+	}
+}
+
+func TestHostAudioFlagsOverridePLFilter(t *testing.T) {
+	cfg := config.Default()
+	cfg.SDR.SynthProfile = "steady"
+	cfg.SDR.SynthCTCSSHz = 103.5
+	cfg.SDR.SynthVoiceHz = 0 // Only 103.5 Hz PL tone
+	cfg.SDR.SynthSNRDB = 30.0
+	cfg.Squelch.Mode = "ctcss"
+	cfg.Squelch.CTCSSHz = 103.5
+
+	src := sdr.NewSynthSource(cfg.SDR, false)
+	p, err := dsp.NewPipeline(src.SampleRateHz(), cfg.DSP, cfg.Squelch, true)
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+
+	// Host sets FlagNoSubAudibleHPF + FlagFlatAudio -> PL tone should pass into output audio!
+	p.SetHostAudioFlags(true, true)
+	frames := runFrames(t, src, p, 35)
+	if frames[len(frames)-1].AudioRMSDBFS < -30.0 {
+		t.Fatalf("expected PL tone to pass when host sets NoPLFilter=true, got %.1f dBFS", frames[len(frames)-1].AudioRMSDBFS)
+	}
+
+	// Clearing host flags reverts to local 6th-order HPF + notch -> PL tone suppressed < -45 dBFS.
+	p.ClearHostAudioFlags()
+	frames2 := runFrames(t, src, p, 20)
+	if frames2[len(frames2)-1].AudioRMSDBFS > -45.0 {
+		t.Fatalf("expected PL tone suppressed after ClearHostAudioFlags, got %.1f dBFS", frames2[len(frames2)-1].AudioRMSDBFS)
+	}
+}

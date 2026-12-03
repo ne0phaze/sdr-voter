@@ -37,6 +37,12 @@ type CTCSSDetector struct {
 	hann       []float64
 	coeffs     []float64
 
+	// Targeted fast-path indices when expectedHz is configured (reduces ARM CPU ~5x while
+	// still running a periodic full 50-tone scan so wrong/unexpected PL tones are reported).
+	targetIdx int
+	bgIndices []int
+	evalCount uint64
+
 	last CTCSSResult
 }
 
@@ -45,7 +51,7 @@ func NewCTCSSDetector(expectedHz, toleranceHz, minSNRDB float64) *CTCSSDetector 
 		inputRate  = 8000.0
 		decimRate  = 1000.0
 		windowSize = 250 // 250 ms -> 4 Hz resolution at 1 kHz sample rate
-		hopSize    = 80  // evaluate every 80 ms for responsive key-up decode
+		hopSize    = 40  // evaluate every 40 ms for faster key-up / unkey PL response
 	)
 	if toleranceHz <= 0 {
 		toleranceHz = 1.5
@@ -64,6 +70,29 @@ func NewCTCSSDetector(expectedHz, toleranceHz, minSNRDB float64) *CTCSSDetector 
 		coeffs[i] = 2.0 * math.Cos(2.0*math.Pi*f/decimRate)
 	}
 
+	targetIdx := -1
+	var bgIndices []int
+	if expectedHz > 0 {
+		bestDist := math.MaxFloat64
+		for i, f := range StandardCTCSSTones {
+			if d := math.Abs(f - expectedHz); d < bestDist {
+				bestDist = d
+				targetIdx = i
+			}
+		}
+		if bestDist > toleranceHz {
+			targetIdx = -1
+		} else {
+			// Pick 8 well-spaced non-adjacent background reference tones (skip +/-2 around target).
+			for i := 0; i < len(StandardCTCSSTones); i += 6 {
+				if i >= targetIdx-2 && i <= targetIdx+2 {
+					continue
+				}
+				bgIndices = append(bgIndices, i)
+			}
+		}
+	}
+
 	return &CTCSSDetector{
 		lpf1:        NewLowPassBiquad(275.0, inputRate, 0.7071),
 		lpf2:        NewLowPassBiquad(275.0, inputRate, 0.7071),
@@ -75,6 +104,8 @@ func NewCTCSSDetector(expectedHz, toleranceHz, minSNRDB float64) *CTCSSDetector 
 		ring:        make([]float64, windowSize),
 		hann:        hann,
 		coeffs:      coeffs,
+		targetIdx:   targetIdx,
+		bgIndices:   bgIndices,
 	}
 }
 
@@ -104,7 +135,22 @@ func (d *CTCSSDetector) Reset() {
 	d.filled = 0
 	d.sinceEval = 0
 	d.ringPos = 0
+	d.evalCount = 0
 	d.last = CTCSSResult{}
+}
+
+func goertzelPower(block *[250]float64, n int, coeff float64) float64 {
+	var s1, s2 float64
+	for i := 0; i < n; i++ {
+		s0 := block[i] + coeff*s1 - s2
+		s2 = s1
+		s1 = s0
+	}
+	p := s1*s1 + s2*s2 - coeff*s1*s2
+	if p < 0 {
+		return 0
+	}
+	return p
 }
 
 func (d *CTCSSDetector) evaluate() {
@@ -134,21 +180,52 @@ func (d *CTCSSDetector) evaluate() {
 		return
 	}
 
+	d.evalCount++
+
+	// Fast targeted path: when a specific tone is configured, evaluate only the target tone
+	// plus 8 background bins on 3 of every 4 hops; run a full 50-tone scan every 4th hop
+	// (every 160 ms) so telemetry still identifies mismatched/foreign PL tones promptly.
+	if d.targetIdx >= 0 && len(d.bgIndices) > 0 && d.evalCount%4 != 0 {
+		targetPower := goertzelPower(&block, d.windowSize, d.coeffs[d.targetIdx])
+		var bgSum float64
+		for _, bi := range d.bgIndices {
+			bgSum += goertzelPower(&block, d.windowSize, d.coeffs[bi])
+		}
+		bgAvg := bgSum / float64(len(d.bgIndices))
+		if bgAvg < 1e-12 {
+			bgAvg = 1e-12
+		}
+		snrDB := 10.0 * math.Log10(targetPower/bgAvg+1e-12)
+		normRatio := targetPower / (totalEnergy * float64(d.windowSize))
+		if snrDB >= d.minSNRDB && normRatio >= 0.04 {
+			d.last = CTCSSResult{
+				DetectedHz: StandardCTCSSTones[d.targetIdx],
+				SNRDB:      snrDB,
+				Valid:      true,
+				Matched:    true,
+			}
+			return
+		}
+		// If target tone was previously matched and just dropped, clear match immediately
+		// rather than waiting for the next full scan.
+		if d.last.Matched {
+			d.last = CTCSSResult{
+				SNRDB:   snrDB,
+				Valid:   false,
+				Matched: false,
+			}
+			return
+		}
+		// Keep last foreign tone telemetry intact until next full scan.
+		return
+	}
+
 	bestIdx := -1
 	bestPower := 0.0
 	var powers [50]float64
 
 	for t, coeff := range d.coeffs {
-		var s1, s2 float64
-		for i := 0; i < d.windowSize; i++ {
-			s0 := block[i] + coeff*s1 - s2
-			s2 = s1
-			s1 = s0
-		}
-		p := s1*s1 + s2*s2 - coeff*s1*s2
-		if p < 0 {
-			p = 0
-		}
+		p := goertzelPower(&block, d.windowSize, coeff)
 		powers[t] = p
 		if p > bestPower {
 			bestPower = p

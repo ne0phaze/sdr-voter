@@ -70,6 +70,10 @@ type SquelchConfig struct {
 	AttackMs         int     `json:"attack_ms"`
 	HangMs           int     `json:"hang_ms"`
 	NoiseRefAuto     bool    `json:"noise_ref_auto"`
+	FastUnkey        bool    `json:"fast_unkey"`
+	FastUnkeyMinDB   float64 `json:"fast_unkey_min_db"`
+	RSSIBewMode      string  `json:"rssi_bew_mode"`
+	RSSICurve        string  `json:"rssi_curve"`
 }
 
 type AudioConfig struct {
@@ -79,13 +83,20 @@ type AudioConfig struct {
 }
 
 type VoterConfig struct {
-	Enabled        bool   `json:"enabled"`
-	Host           string `json:"host"`
-	Port           int    `json:"port"`
-	ClientPassword string `json:"client_password"`
-	HostPassword   string `json:"host_password"`
-	GeneralPurpose bool   `json:"general_purpose"`
-	TimingMode     string `json:"timing_mode"`
+	Enabled         bool   `json:"enabled"`
+	Host            string `json:"host"`
+	Port            int    `json:"port"`
+	AltHost         string `json:"alt_host"`
+	AltPort         int    `json:"alt_port"`
+	ClientPassword  string `json:"client_password"`
+	HostPassword    string `json:"host_password"`
+	GeneralPurpose  bool   `json:"general_purpose"`
+	TimingMode      string `json:"timing_mode"`
+	FollowHostFlags bool   `json:"follow_host_flags"`
+	DSCP            int    `json:"dscp"`
+	GPSLat          string `json:"gps_lat"`
+	GPSLon          string `json:"gps_lon"`
+	GPSElev         string `json:"gps_elev"`
 }
 
 type TelemetryConfig struct {
@@ -143,17 +154,25 @@ func Default() Config {
 			AttackMs:         40,
 			HangMs:           250,
 			NoiseRefAuto:     true,
+			FastUnkey:        true,
+			FastUnkeyMinDB:   16.0,
+			RSSIBewMode:      "normal",
+			RSSICurve:        "linear_db",
 		},
 		Audio: AudioConfig{
 			Sink:  "null",
 			Gated: true,
 		},
 		Voter: VoterConfig{
-			Enabled:        false,
-			Host:           "127.0.0.1",
-			Port:           1667,
-			GeneralPurpose: true,
-			TimingMode:     "general_purpose",
+			Enabled:         false,
+			Host:            "127.0.0.1",
+			Port:            1667,
+			AltHost:         "",
+			AltPort:         0,
+			GeneralPurpose:  true,
+			TimingMode:      "general_purpose",
+			FollowHostFlags: true,
+			DSCP:            48,
 		},
 		Telemetry: TelemetryConfig{
 			PrintIntervalMs: 250,
@@ -269,6 +288,10 @@ func ResetTuningDefaults(c Config) Config {
 	c.Squelch.AttackMs = def.Squelch.AttackMs
 	c.Squelch.HangMs = def.Squelch.HangMs
 	c.Squelch.NoiseRefAuto = def.Squelch.NoiseRefAuto
+	c.Squelch.FastUnkey = def.Squelch.FastUnkey
+	c.Squelch.FastUnkeyMinDB = def.Squelch.FastUnkeyMinDB
+	c.Squelch.RSSIBewMode = def.Squelch.RSSIBewMode
+	c.Squelch.RSSICurve = def.Squelch.RSSICurve
 	return c
 }
 
@@ -351,6 +374,10 @@ quieting_max_db = %.1f
 attack_ms = %d
 hang_ms = %d
 noise_ref_auto = %t
+fast_unkey = %t
+fast_unkey_min_db = %.1f
+rssi_bew_mode = %q
+rssi_curve = %q
 
 [audio]
 sink = %q
@@ -361,10 +388,17 @@ gated = %t
 enabled = %t
 host = %q
 port = %d
+alt_host = %q
+alt_port = %d
 client_password = %q
 host_password = %q
 general_purpose = %t
 timing_mode = %q
+follow_host_flags = %t
+dscp = %d
+gps_lat = %q
+gps_lon = %q
+gps_elev = %q
 
 [telemetry]
 print_interval_ms = %d
@@ -379,9 +413,10 @@ web_listen = %q
 		c.DSP.AudioAGC, c.DSP.TargetDevHz, c.DSP.AGCMaxBoostDB, c.DSP.AGCMaxCutDB,
 		c.Squelch.Mode, c.Squelch.CTCSSHz, c.Squelch.CTCSSToleranceHz, c.Squelch.CTCSSMinSNRDB,
 		c.Squelch.CarrierOpenDBFS, c.Squelch.CarrierCloseDBFS, c.Squelch.QuietingOpenDB, c.Squelch.QuietingCloseDB, c.Squelch.QuietingMaxDB,
-		c.Squelch.AttackMs, c.Squelch.HangMs, c.Squelch.NoiseRefAuto,
+		c.Squelch.AttackMs, c.Squelch.HangMs, c.Squelch.NoiseRefAuto, c.Squelch.FastUnkey, c.Squelch.FastUnkeyMinDB, c.Squelch.RSSIBewMode, c.Squelch.RSSICurve,
 		c.Audio.Sink, c.Audio.OutputPath, c.Audio.Gated,
-		c.Voter.Enabled, c.Voter.Host, c.Voter.Port, clientPass, hostPass, c.Voter.GeneralPurpose, c.Voter.TimingMode,
+		c.Voter.Enabled, c.Voter.Host, c.Voter.Port, c.Voter.AltHost, c.Voter.AltPort, clientPass, hostPass, c.Voter.GeneralPurpose, c.Voter.TimingMode,
+		c.Voter.FollowHostFlags, c.Voter.DSCP, c.Voter.GPSLat, c.Voter.GPSLon, c.Voter.GPSElev,
 		c.Telemetry.PrintIntervalMs, c.Telemetry.RingBufferSize, c.Telemetry.WebEnabled, c.Telemetry.WebListen,
 	)
 }
@@ -646,6 +681,30 @@ func (c *Config) applyKey(section, key, raw string) error {
 				return err
 			}
 			c.Squelch.NoiseRefAuto = v
+		case "fast_unkey":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.FastUnkey = v
+		case "fast_unkey_min_db":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.FastUnkeyMinDB = v
+		case "rssi_bew_mode":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.RSSIBewMode = strings.ToLower(s)
+		case "rssi_curve":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Squelch.RSSICurve = strings.ToLower(s)
 		default:
 			return fmt.Errorf("unknown key %s.%s", section, key)
 		}
@@ -692,6 +751,18 @@ func (c *Config) applyKey(section, key, raw string) error {
 				return err
 			}
 			c.Voter.Port = v
+		case "alt_host":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.AltHost = s
+		case "alt_port":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.AltPort = v
 		case "client_password":
 			s, err := parseString(raw)
 			if err != nil {
@@ -716,6 +787,36 @@ func (c *Config) applyKey(section, key, raw string) error {
 				return err
 			}
 			c.Voter.TimingMode = strings.ToLower(s)
+		case "follow_host_flags":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.FollowHostFlags = v
+		case "dscp":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.DSCP = v
+		case "gps_lat":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.GPSLat = s
+		case "gps_lon":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.GPSLon = s
+		case "gps_elev":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.GPSElev = s
 		default:
 			return fmt.Errorf("unknown key %s.%s", section, key)
 		}
@@ -800,6 +901,19 @@ func (c Config) Validate() error {
 	}
 	if c.Squelch.QuietingMaxDB <= c.Squelch.QuietingOpenDB {
 		return fmt.Errorf("squelch.quieting_max_db (%.1f) must be > quieting_open_db (%.1f)", c.Squelch.QuietingMaxDB, c.Squelch.QuietingOpenDB)
+	}
+	switch c.Squelch.RSSIBewMode {
+	case "", "off", "normal", "sensitive":
+	default:
+		return fmt.Errorf("invalid squelch.rssi_bew_mode %q (expected off, normal, or sensitive)", c.Squelch.RSSIBewMode)
+	}
+	switch c.Squelch.RSSICurve {
+	case "", "linear_db", "rtcm_compat":
+	default:
+		return fmt.Errorf("invalid squelch.rssi_curve %q (expected linear_db or rtcm_compat)", c.Squelch.RSSICurve)
+	}
+	if c.Voter.DSCP < 0 || c.Voter.DSCP > 63 {
+		return fmt.Errorf("voter.dscp (%d) must be in [0, 63]", c.Voter.DSCP)
 	}
 	switch c.Audio.Sink {
 	case "null", "wav", "raw":
