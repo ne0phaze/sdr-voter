@@ -147,6 +147,18 @@ timing_offset_ms = 0.0
 # Rolling 24-hour GPS anomaly count threshold that triggers audit & email escalation
 anomaly_24h_threshold = 3
 
+[parrot]
+# Zero-dependency DTMF-triggered Audio Check & Parrot (speaks 6-tier audio level + plays back user voice)
+enabled = false
+# Trigger DTMF code (e.g. "*55": dial *55 then speak in the same TX or within 10s on the next TX)
+dtmf_code = "*55"
+# Play back the user's recorded voice after the spoken audio-level verdict (DTMF prefix automatically trimmed)
+playback_audio = true
+# Minimum seconds between automated parrot replies (anti-abuse / loop guard)
+cooldown_sec = 15
+# Maximum audio-check capture duration in seconds (2..30)
+max_record_sec = 12
+
 [email]
 # SMTP email alerts & scheduled health reports
 enabled = false

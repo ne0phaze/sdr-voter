@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,7 +17,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ne0phaze/sdr-voter/internal/audio"
 	"github.com/ne0phaze/sdr-voter/internal/config"
+	"github.com/ne0phaze/sdr-voter/internal/dsp"
 	"github.com/ne0phaze/sdr-voter/internal/engine"
 	"github.com/ne0phaze/sdr-voter/internal/gps"
 	"github.com/ne0phaze/sdr-voter/internal/notify"
@@ -126,6 +129,17 @@ func NewServer(eng *engine.Engine, listenAddr string) *Server {
 			s.alerts.NotifyDigitalInterference(ev.Mode, ev.FrequencyHz, ev.Gated, ev.Confidence, ev.CarrierDBFS, ev.QuietingDB, ev.Details)
 		}
 	})
+	eng.SetAudioCheckCallback(func(rec engine.AudioCheckRecord) {
+		if s.sec != nil {
+			s.sec.LogAudit(AuditEvent{
+				Timestamp: rec.Timestamp,
+				Type:      "audio_check",
+				User:      "rf_user",
+				Details: fmt.Sprintf("DTMF %s audio check: %q (RMS %.1f dBFS, peak %.2f kHz, %.1fs speech, parrot=%t)",
+					rec.TriggerCode, rec.VerdictPhrase, rec.ActiveRMSDBFS, rec.PeakDevKHz, rec.SpeechDurationSec, rec.PlaybackSent),
+			})
+		}
+	})
 	digestCtx, digestCancel := context.WithCancel(context.Background())
 	s.digestCancel = digestCancel
 	s.alerts.StartDigestLoop(digestCtx, s.buildDigestReport)
@@ -148,6 +162,7 @@ func NewServer(eng *engine.Engine, listenAddr string) *Server {
 	mux.HandleFunc("/api/stop", s.requireAuth(s.handleStop))
 	mux.HandleFunc("/api/events", s.requireAuth(s.handleEvents))
 	mux.HandleFunc("/api/audio.pcm", s.requireAuth(s.handleAudioPCM))
+	mux.HandleFunc("/api/audio/prompt", s.requireAuth(s.handleAudioPromptWAV))
 	mux.HandleFunc("/api/capture/start", s.requireAuth(s.handleCaptureStart))
 	mux.HandleFunc("/api/capture/stop", s.requireAuth(s.handleCaptureStop))
 	mux.HandleFunc("/api/capture/auto", s.requireAuth(s.handleCaptureAuto))
@@ -1321,6 +1336,43 @@ func (s *Server) handleGPSDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, gps.DetectDevices())
+}
+
+func (s *Server) handleAudioPromptWAV(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	level := strings.TrimSpace(r.URL.Query().Get("level"))
+	if level == "" {
+		level = audio.LevelNormal
+	}
+	ulaw, err := audio.LevelPromptMulaw(level)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	dataSize := uint32(len(ulaw) * 2)
+	var buf bytes.Buffer
+	buf.Grow(44 + int(dataSize))
+	buf.WriteString("RIFF")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(36+dataSize))
+	buf.WriteString("WAVEfmt ")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(16))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(audio.SampleRateHz))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(audio.SampleRateHz*2))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(2))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(16))
+	buf.WriteString("data")
+	_ = binary.Write(&buf, binary.LittleEndian, dataSize)
+	for _, b := range ulaw {
+		_ = binary.Write(&buf, binary.LittleEndian, dsp.MulawToLinear(b))
+	}
+	w.Header().Set("Content-Type", "audio/wav")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(buf.Bytes())
 }
 
 func (s *Server) notifyAccountOp(r *http.Request, action, actor, targetUser, role string) {

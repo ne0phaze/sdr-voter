@@ -2,22 +2,25 @@
 
 > **⚠️ Early Development Notice (Alpha / Beta):** `sdr-voter` is currently in early active development and intended for **testing and experimentation only**. Features, configuration defaults, and behavior may change between builds, and performance may vary depending on your SDR hardware, RF environment, and AllStarLink host configuration. Please test thoroughly on the bench before deploying on production repeater links.
 
-Software-defined AllStarLink (`chan_voter`) receiver and voter platform written in pure Go (`CGO_ENABLED=0`, `-trimpath`) for portable single-binary deployment across Linux (`amd64`, `arm64`, `armhf`) and **Windows (`amd64`)**.
+Software-defined AllStarLink (`chan_voter`) receiver and voter platform packaged as a single portable executable for Linux (`amd64`, Raspberry Pi `arm64`/`armhf`) and **Windows (`amd64`)**.
 
-## Key Features
+## Core Receiver & AllStarLink Features
 
-- **Responsive Web Console with Public Waterfall & Password-Protected Admin Portal:**
-  - **Public Read-Only View:** Live VOTER RSSI (`0–255`), ASL-calibrated Audio Deviation Meter (`0–5 kHz`), Carrier Power, FM Noise Quieting, CTCSS/PL detection, sparkline, and **128-bin real-time SDR RF Spectrum & Scrolling Waterfall** with adjustable noise floor, vertical scale (sliders & scroll wheel), sweep rate (`2–25 fps`), and draggable spectrum/waterfall layout split — safe to expose publicly with zero access to settings, credentials, software version, or host OS/architecture.
-  - **Password-Protected Operator & Admin Console:** Salted PBKDF2-HMAC-SHA256 multi-user accounts (`admin` / `operator`), `HttpOnly`/`SameSite=Strict` sessions, trusted reverse proxy / Cloudflare real-IP extraction, **automatic IP blocking** against automated login rate abuse, credential brute-force attacks, 404 directory enumeration, excessive request rates, and vulnerability scanners, a **persistent Audit Log** with configurable disk retention, exact configuration diffs, and automatic **Country & ISP** IP labeling, plus **Multi-Platform Alerts & Scheduled Health Digests** (SMTP Email + **Discord, Slack, ntfy, Pushover, and Generic JSON Webhooks**) covering account changes, automated login/intrusion blocks, GPS lock & 24h repeated anomaly escalations, digital RF interference bursts, and voter/SDR health faults.
-  - **4 Color Schemes** (Midnight SDR, Green Phosphor, Amber Monochrome, Daylight Clean) and a built-in **Operator Manual** inside the protected console.
-  - **Offline 21,000+ Repeater Directory & Custom Presets:** Search AllStarLink + HearHam repeaters by callsign, AllStar Node #, city, state, band, frequency, or PL tone, and save any repeater as a persistent **Quick Preset** (`Voter RX Input` or `Monitor Output`).
-  - **Automatic Config Persistence & Diagnostics:** Auto-saves `sdr-voter.toml`, supports one-click TOML Import/Export, live audio gain & RTCM buffer tuning, browser audio monitor, WAV & raw `.cu8` IQ capture, Auto-Record, Send Over Repeater, Auto-Parrot test mode, and Diagnostic JSON bundles.
-- **AllStarLink `chan_voter` UDP RX Client & Hardware GPS/1PPS Voting:**
-  - CHAP CRC-32 authentication handshake, General-Purpose mode (`0x0020`) and **GPS-disciplined Multi-Site Voting mode**, Host Option Flag following (`FlatAudio`, `NoSubAudibleHPF`, `SendAudioAlways`), alternate failover host, UDP QoS DSCP (`CS6` default), RTCM-style TX buffer (`0–6400` samples @ 8 kHz), live GPS or static site coordinates, NAT keep-alives, 20 ms TX frame pacing, and guaranteed closing `RSSI=0` COR drop on unkey/stop/error.
-  - **Hardware GPS & 1PPS Support:** Zero-CGO USB/UART serial (`/dev/ttyACM*`, `/dev/ttyUSB*`, Raspberry Pi GPIO UART `/dev/serial0`, Windows `COM*`) and Linux kernel 1PPS (`/dev/pps0` via `pps-gpio` or serial DCD) supporting **NMEA 0183**, **u-blox UBX**, and **Trimble TSIP** with strict RTCM lock/holdover gating, optional serial-UTC safety fallback, GPS/DSP timing offset calibration, and rolling 24-hour anomaly escalation.
-- **Pluggable SDR Backends & NBFM DSP:**
-  - `rtlsdr` (local SDR hardware with on-demand device discovery and **Low-Latency USB** `rtl_sdr -b 16KB` streaming, ~28–34 ms @ 240–288 kSPS, plus loopback `rtl_tcp` mode), `rtl_tcp`, `file` (`.cu8`/`.cf32`), and `synth`.
-  - Automatic **`+53 kHz` hardware IF offset tuning** + digital NCO down-conversion (eliminates 0 Hz DC/LO spikes and ADC clipping distortion products), multi-stage FIR decimation, 6th-order out-of-band noise detector, **80 ms Squelch-Tail Eliminator (STE)**, Fast Unkey, BEW RSSI Hold, `linear_db` / `rtcm_compat` voting curves, 50-tone CTCSS Goertzel detector + voice notch, 300 Hz HPF, optional matched pole-zero 750 µs de-emphasis, ASL-calibrated FM Deviation Meter, experimental **Zero-Latency Digital-Mode Interference Gate** (DMR TDMA & 4FSK/P25/YSF/D-STAR rejection + audit logging), and experimental Voice Audio AGC.
+- **Drop-In AllStarLink Receiver & Multi-Site Voter:** Connects directly to AllStarLink `chan_voter` (ASL3 and ASL2) in General-Purpose or GPS-synchronized voting mode, with automatic backup-host failover, adjustable jitter buffer, and mixed-RTCM RSSI compatibility.
+- **Simple Hardware & Low-Latency SDR Support:** Works with local USB SDRs (with automatic on-demand hardware detection and Low-Latency USB mode for fast COR/audio response), remote `rtl_tcp` servers over LAN/VPN, recorded IQ files, or the built-in test generator.
+- **Hardware GPS & 1PPS Timing:** Supports USB/UART GPS receivers and Raspberry Pi GPIO 1PPS (NMEA, u-blox, and Trimble) with hardware-voter lock/holdover behavior, optional serial safety fallback, and 24-hour anomaly tracking.
+- **Clean Repeater Audio & Squelch:** Eliminates squelch-tail noise bursts, drops COR immediately on clean strong-signal unkeys, rejects idle noise and CTCSS tones cleanly, and holds RSSI steady during loud speech peaks.
+
+## Above-and-Beyond SDR Features
+
+- **Live RF Spectrum & Waterfall in Your Browser:** Watch real-time RF activity around your channel with adjustable noise floor, vertical zoom (sliders or mouse scroll wheel), selectable sweep speed (`2–25 fps`), and a draggable spectrum/waterfall divider. Safe to share as a read-only public status page — controls, passwords, version, and host OS stay hidden from visitors.
+- **Live Audio Deviation Meter & On-the-Fly Adjustments:** Calibrated 0–5 kHz AllStarLink audio meter lets you dial in audio gain and voter buffer live while listening — without restarting the receiver or dropping the voter link.
+- **Built-In On-Air DTMF Audio Check & Voice Parrot (`*55`):** Operators dial `*55` and talk; `sdr-voter` measures their live voice level, speaks back a plain-English verdict (*very low, low, pretty good, normal, a little high,* or *way too hot*) using built-in voice prompts, and echoes back their clean voice with DTMF tones automatically trimmed — zero extra software needed.
+- **Offline 21,000+ Repeater Finder & Quick Presets:** Search repeaters by callsign, AllStar Node #, city, state, band, frequency, or PL tone, tune input or output in one click, and save favorites as persistent presets.
+- **Remote Audio Monitor & Diagnostic Recording:** Listen live in your browser, auto-record transmissions as WAV files, capture raw RF IQ recordings for interference analysis, replay clips over the repeater, and export diagnostic bundles or `.toml` configs in one click.
+- **Experimental Digital-Mode Interference Gate:** Spots DMR, P25, YSF, and D-STAR falsely opening an analog repeater with zero added audio latency — run in **Log Only** mode to pinpoint interference timestamps in the Audit Log, or **Block & Log** to keep digital hash off your repeater.
+- **Built-In Security, GeoIP/ISP Audit Logs & Multi-Platform Alerts:** Multi-user web login (`admin` / `operator`), automatic blocking of brute-force attempts and vulnerability scanners, Country & ISP labels on every logged IP, and instant alerts + scheduled health digests sent to **Email, Discord, Slack, ntfy, Pushover, or Custom Webhooks** (covering new/changed accounts, blocked attacks, GPS lock issues, digital RF interference, and voter/SDR faults).
+- **4 Console Themes & Built-In Operator Manual:** Choose from Midnight SDR, Green Phosphor, Amber Monochrome, or Daylight Clean, with a full operator guide built right into the web console.
 
 ## Installation (Linux & Windows)
 
@@ -92,7 +95,7 @@ In **Admin Tab → Alerts, Webhooks & Scheduled Health Reports**, you can enable
 make build
 make test
 make cross-all
-make package VERSION=v0.4.0
+make package VERSION=v0.4.1
 ```
 
 ## Credits, Data Licenses & Acknowledgments
@@ -102,7 +105,7 @@ make package VERSION=v0.4.0
 Sincere thanks and credit to the developers, projects, and open data providers whose protocols, drivers, and directories made this project possible:
 
 - **AllStarLink & `app_rpt` Developers (originally created by Jim Dixon, WB6NIL — SK):**
-  `sdr-voter`'s UDP voter client implements the open AllStarLink `chan_voter` / RTCM wire protocol (CHAP CRC-32 authentication, General-Purpose mode, RSSI/G.711 µ-law frames, and timing).
+  `sdr-voter` implements the open AllStarLink `chan_voter` / RTCM network voter protocol (authentication, General-Purpose and GPS voting modes, RSSI/audio streaming, and timing).
   - Project: [AllStarLink / app_rpt](https://github.com/AllStarLink/app_rpt) • [allstarlink.org](https://www.allstarlink.org/)
   - *Trademark notice:* "AllStarLink" is a trademark of AllStarLink, Inc., used here solely to accurately describe protocol compatibility.
 - **Osmocom `rtl-sdr` Project (Steve Markgraf, Dimitri Stolnikov, Hoernchen & contributors):**
@@ -115,8 +118,10 @@ Sincere thanks and credit to the developers, projects, and open data providers w
   - **AllStarLink ([allstarlink.org](https://www.allstarlink.org/terms/)):** Public AllStarLink node directory entries (`stats.allstarlink.org` / `allmondb.allstarlink.org`), adapted and normalized into the bundled offline lookup index under the [Creative Commons Attribution-ShareAlike 4.0 International License (CC BY-SA 4.0)](https://creativecommons.org/licenses/by-sa/4.0/). Changes made: filtered to active/registered RF nodes and merged with HearHam repeater metadata into a compact JSON index.
 - **Zadig (Pete Batard):**
   Recommended Windows WinUSB driver installation utility for RTL-SDR USB dongles ([zadig.akeo.ie](https://zadig.akeo.ie/)).
+- **SVOX Pico TTS (`libttspico`):**
+  Embedded 8 kHz G.711 µ-law voice prompts for the zero-dependency DTMF Audio Check (`internal/audio/prompts/*.ulaw`) were pre-rendered using open-source SVOX Pico (Apache License 2.0).
 - **The Go Project:**
-  For the Go standard library enabling zero-dependency `CGO_ENABLED=0` single-binary cross-compilation ([go.dev](https://go.dev/)).
+  For the Go language and standard library enabling portable single-binary builds across Linux, Raspberry Pi, and Windows ([go.dev](https://go.dev/)).
 
 ## License
 

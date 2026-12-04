@@ -50,6 +50,7 @@ type StateSnapshot struct {
 	LiveCalibration   *LiveSignalCalibration `json:"live_calibration,omitempty"`
 	Voter             voter.Status           `json:"voter"`
 	GPS               gps.Status             `json:"gps"`
+	LastAudioCheck    *AudioCheckRecord      `json:"last_audio_check,omitempty"`
 	Latest            telemetry.Snapshot     `json:"latest"`
 	HasTelemetry      bool                   `json:"has_telemetry"`
 }
@@ -88,6 +89,8 @@ type Engine struct {
 	onGPSAnomaly          func(gps.AnomalyEvent)
 	onHealthFault         func(kind, severity, details string)
 	onDigitalInterference func(DigitalInterferenceEvent)
+	onAudioCheck          func(AudioCheckRecord)
+	lastAudioCheck        *AudioCheckRecord
 	pipeline              *dsp.Pipeline
 	gainCtrl              sdr.GainController
 	gainMgr               *SmartGainController
@@ -194,6 +197,24 @@ func (e *Engine) emitDigitalInterference(ev DigitalInterferenceEvent) {
 	e.mu.RUnlock()
 	if fn != nil {
 		fn(ev)
+	}
+}
+
+// SetAudioCheckCallback registers a callback invoked after a DTMF-triggered Audio Check & Parrot completes.
+func (e *Engine) SetAudioCheckCallback(fn func(AudioCheckRecord)) {
+	e.mu.Lock()
+	e.onAudioCheck = fn
+	e.mu.Unlock()
+}
+
+func (e *Engine) recordAudioCheck(rec AudioCheckRecord) {
+	cp := rec
+	e.mu.Lock()
+	e.lastAudioCheck = &cp
+	fn := e.onAudioCheck
+	e.mu.Unlock()
+	if fn != nil {
+		fn(rec)
 	}
 }
 
@@ -365,6 +386,7 @@ func (e *Engine) runLoop(
 	clipStreakFrames := 0
 	prevDigitalDetected := false
 	var lastDigitalLogAt time.Time
+	dtmfParrot := newDTMFParrotState(cfg.Parrot)
 
 	defer close(doneCh)
 	defer func() {
@@ -517,10 +539,20 @@ func (e *Engine) runLoop(
 		e.fanOutAudio(res.PCM16[:])
 		e.handleAutoRecord(res.Squelch.SquelchOpen, prevSquelchOpen)
 		e.recordAudio(res.PCM16[:])
+		now := time.Now().UTC()
+		if rec, replyMulaw := dtmfParrot.ProcessFrame(now, res.PCM16[:], res.Squelch.SquelchOpen, prevSquelchOpen, e.isVoterPlaying()); rec != nil {
+			if len(replyMulaw) > 0 && voterCli != nil {
+				if err := e.playMulawOverVoter(350*time.Millisecond, replyMulaw); err != nil {
+					rec.PlaybackSent = false
+				}
+			} else {
+				rec.PlaybackSent = false
+			}
+			e.recordAudioCheck(*rec)
+		}
 		prevSquelchOpen = res.Squelch.SquelchOpen
 
 		// Smart Auto RF Gain (fast anti-clip protection + slow non-pumping recovery).
-		now := time.Now().UTC()
 		if res.Squelch.DigitalModeDetected {
 			if !prevDigitalDetected && (lastDigitalLogAt.IsZero() || now.Sub(lastDigitalLogAt) >= 15*time.Second) {
 				lastDigitalLogAt = now
@@ -1540,6 +1572,11 @@ func (e *Engine) State() StateSnapshot {
 		c := *e.liveCalib
 		liveCalib = &c
 	}
+	var lastAudioCheck *AudioCheckRecord
+	if e.lastAudioCheck != nil {
+		ac := *e.lastAudioCheck
+		lastAudioCheck = &ac
+	}
 	e.mu.RUnlock()
 
 	vstat := lastV
@@ -1600,6 +1637,7 @@ func (e *Engine) State() StateSnapshot {
 		LiveCalibration:   liveCalib,
 		Voter:             vstat,
 		GPS:               gstat,
+		LastAudioCheck:    lastAudioCheck,
 		Latest:            latest,
 		HasTelemetry:      hasLatest,
 	}

@@ -20,6 +20,7 @@ type Config struct {
 	Audio     AudioConfig     `json:"audio"`
 	Voter     VoterConfig     `json:"voter"`
 	GPS       GPSConfig       `json:"gps"`
+	Parrot    ParrotConfig    `json:"parrot"`
 	Email     EmailConfig     `json:"email"`
 	Webhook   WebhookConfig   `json:"webhook"`
 	Telemetry TelemetryConfig `json:"telemetry"`
@@ -161,6 +162,17 @@ type WebhookConfig struct {
 	UserKey   string `json:"user_key"`   // Optional User Key (Pushover)
 }
 
+// ParrotConfig configures the zero-dependency DTMF-triggered Audio Check & Parrot repeater test.
+// Operators dial dtmf_code (e.g. "*55"), speak, and upon unkey sdr-voter speaks one of 6 embedded
+// voice audio-level prompts followed by their clean recorded transmission (with DTMF prefix trimmed).
+type ParrotConfig struct {
+	Enabled       bool   `json:"enabled"`
+	DTMFCode      string `json:"dtmf_code"`      // Trigger code (1-8 chars from 0-9, A-D, *, #; default "*55")
+	PlaybackAudio bool   `json:"playback_audio"` // Play back recorded user audio after speaking level prompt (default true)
+	CooldownSec   int    `json:"cooldown_sec"`   // Minimum seconds between automated parrot replies (default 15)
+	MaxRecordSec  int    `json:"max_record_sec"` // Maximum recorded audio check duration in seconds (default 12)
+}
+
 // Default returns a sane Phase 1 prototype default configuration.
 func Default() Config {
 	return Config{
@@ -246,6 +258,13 @@ func Default() Config {
 			HoldoverSec:         30,
 			TimingOffsetMs:      0.0,
 			Anomaly24hThreshold: 3,
+		},
+		Parrot: ParrotConfig{
+			Enabled:       false,
+			DTMFCode:      "*55",
+			PlaybackAudio: true,
+			CooldownSec:   15,
+			MaxRecordSec:  12,
 		},
 		Email: EmailConfig{
 			Enabled:                  false,
@@ -523,6 +542,13 @@ holdover_sec = %d
 timing_offset_ms = %.1f
 anomaly_24h_threshold = %d
 
+[parrot]
+enabled = %t
+dtmf_code = %q
+playback_audio = %t
+cooldown_sec = %d
+max_record_sec = %d
+
 [email]
 enabled = %t
 smtp_host = %q
@@ -569,6 +595,7 @@ web_listen = %q
 		c.Voter.FollowHostFlags, c.Voter.DSCP, c.Voter.TxBufferSamples, c.Voter.GPSLat, c.Voter.GPSLon, c.Voter.GPSElev,
 		c.GPS.Enabled, c.GPS.SerialDevice, c.GPS.BaudRate, c.GPS.Protocol, c.GPS.PPSDevice, c.GPS.PPSFallbackSerial,
 		c.GPS.MinSatellites, c.GPS.MaxHDOP, c.GPS.LockAcquireSec, c.GPS.HoldoverSec, c.GPS.TimingOffsetMs, c.GPS.Anomaly24hThreshold,
+		c.Parrot.Enabled, c.Parrot.DTMFCode, c.Parrot.PlaybackAudio, c.Parrot.CooldownSec, c.Parrot.MaxRecordSec,
 		c.Email.Enabled, c.Email.SMTPHost, c.Email.SMTPPort, c.Email.TLSMode, c.Email.Username, emailPass, c.Email.From, c.Email.To, c.Email.SubjectPrefix,
 		c.Email.AlertAccountChanges, c.Email.AlertSecurityBlocks, c.Email.AlertGPSAnomalies, c.Email.AlertHealthFaults, c.Email.AlertDigitalInterference,
 		c.Email.DigestEnabled, c.Email.DigestIntervalHours, c.Email.CooldownMinutes,
@@ -1083,6 +1110,41 @@ func (c *Config) applyKey(section, key, raw string) error {
 		default:
 			return fmt.Errorf("unknown key %s.%s", section, key)
 		}
+	case "parrot":
+		switch key {
+		case "enabled":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Parrot.Enabled = v
+		case "dtmf_code":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Parrot.DTMFCode = strings.ToUpper(strings.TrimSpace(s))
+		case "playback_audio":
+			v, err := parseBool(raw)
+			if err != nil {
+				return err
+			}
+			c.Parrot.PlaybackAudio = v
+		case "cooldown_sec":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.Parrot.CooldownSec = v
+		case "max_record_sec":
+			v, err := parseInt(raw)
+			if err != nil {
+				return err
+			}
+			c.Parrot.MaxRecordSec = v
+		default:
+			return fmt.Errorf("unknown key %s.%s", section, key)
+		}
 	case "email":
 		switch key {
 		case "enabled":
@@ -1349,6 +1411,23 @@ func (c Config) Validate() error {
 	}
 	if c.GPS.HoldoverSec < 0 || c.GPS.HoldoverSec > 3600 {
 		return fmt.Errorf("gps.holdover_sec (%d) must be in [0, 3600]", c.GPS.HoldoverSec)
+	}
+	if code := strings.ToUpper(strings.TrimSpace(c.Parrot.DTMFCode)); code != "" {
+		if len(code) > 8 {
+			return fmt.Errorf("parrot.dtmf_code %q too long (max 8 digits)", code)
+		}
+		for i := 0; i < len(code); i++ {
+			ch := code[i]
+			if !((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'D') || ch == '*' || ch == '#') {
+				return fmt.Errorf("parrot.dtmf_code %q contains invalid DTMF symbol %q (allowed: 0-9, A-D, *, #)", code, ch)
+			}
+		}
+	}
+	if c.Parrot.CooldownSec < 0 || c.Parrot.CooldownSec > 300 {
+		return fmt.Errorf("parrot.cooldown_sec (%d) must be in [0, 300]", c.Parrot.CooldownSec)
+	}
+	if c.Parrot.MaxRecordSec < 0 || c.Parrot.MaxRecordSec > 30 {
+		return fmt.Errorf("parrot.max_record_sec (%d) must be in [0, 30]", c.Parrot.MaxRecordSec)
 	}
 	switch c.Email.TLSMode {
 	case "", "starttls", "smtps", "none":

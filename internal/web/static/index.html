@@ -784,7 +784,7 @@
       </section>
 
       <section class="card">
-        <h2>5. Live Audio Monitor &amp; Diagnostic Capture</h2>
+        <h2>5. Live Audio Monitor, DTMF Audio Check &amp; Diagnostic Capture</h2>
         <div class="btn-row" style="margin-top:0">
           <button id="btnListen" type="button">&#128266; Listen Live</button>
           <button id="btnRecord" type="button">&#9679; Record Audio (WAV)</button>
@@ -801,6 +801,33 @@
         </div>
         <div id="wavPlayerWrap" class="hidden" style="margin-top:10px;">
           <audio id="wavPlayer" controls style="width:100%;height:36px;"></audio>
+        </div>
+
+        <hr />
+        <div class="stack" style="gap:8px">
+          <label class="inline"><input id="parrotEnabled" type="checkbox" /> <strong>DTMF Audio Check &amp; Voice Parrot (Zero-Dependency)</strong></label>
+          <div class="grid3">
+            <label>DTMF Trigger Code <input id="parrotDTMFCode" type="text" maxlength="8" value="*55" placeholder="*55" /></label>
+            <label>Cooldown (sec) <input id="parrotCooldownSec" type="number" min="0" max="300" value="15" /></label>
+            <label>Max Capture (sec) <input id="parrotMaxRecSec" type="number" min="2" max="30" value="12" /></label>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;">
+            <label class="inline" style="font-size:0.8rem;"><input id="parrotPlayback" type="checkbox" checked /> Play back user audio after spoken level report</label>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <select id="promptPreviewSel" aria-label="Preview Embedded Voice Prompt" style="width:auto;min-height:30px;padding:3px 7px;font-size:0.76rem;">
+                <option value="very_low">Very low</option>
+                <option value="low">Low</option>
+                <option value="pretty_good">Pretty good</option>
+                <option value="normal" selected>Normal</option>
+                <option value="little_high">A little high</option>
+                <option value="too_hot">Way too hot</option>
+              </select>
+              <button id="btnPreviewPrompt" type="button" style="padding:3px 9px;min-height:30px;font-size:0.75rem;">&#9654; Preview Voice</button>
+            </div>
+          </div>
+          <div class="hint" style="margin:0;">Dial the DTMF code (e.g. <code>*55</code>) and speak in the same transmission — or dial <code>*55</code>, unkey, and speak within 12s. Speaks one of 6 embedded voice prompts (<em>very low</em> &rarr; <em>way too hot</em>) then echoes back clean voice with DTMF trimmed. Click <strong>Apply &amp; Start Receiver</strong> after changing.</div>
+          <div id="valLastAudioCheck" class="hint hidden" style="margin:0;color:var(--accent);font-family:var(--mono);"></div>
+          <audio id="promptPreviewAudio" class="hidden"></audio>
         </div>
       </section>
     </div>
@@ -977,11 +1004,11 @@
 
       <h3>4. Audio Conditioning, Squelch &amp; Reset Defaults</h3>
       <ul>
-        <li><strong>FM De-emphasis:</strong> Leave <em>750 &mu;s FM De-emphasis</em> <strong>unchecked</strong> (flat discriminator audio) for most AllStarLink repeater controllers; enable it (matched pole-zero 750 &mu;s filter) if high-frequency pre-emphasis is audible on your link.</li>
-        <li><strong>Squelch Thresholds &amp; 6th-Order Noise Detector:</strong> Default <code>Quieting Open = 6.0 dB</code>, <code>Close = 3.5 dB</code>, and <code>Carrier Open = -65 dBFS</code> allow weak portable signals to open cleanly while CTCSS + 6th-order out-of-band FM noise quieting reject idle receiver noise.</li>
-        <li><strong>Fast Unkey &amp; Squelch-Tail Eliminator (STE):</strong> An 80 ms audio lookahead buffer mutes unkey noise bursts before reaching AllStarLink. <em>Fast Unkey</em> provides immediate COR drop when strong signals (above <code>Fast Unkey Min</code>, default <code>16.0 dB</code>) unkey cleanly while retaining full <code>Hang / Tail</code> protection for weak mobile signals.</li>
-        <li><strong>BEW RSSI Hold &amp; RSSI Voting Curve:</strong> <em>Baseband Examination Window (BEW)</em> holds RSSI steady during high-deviation voice peaks so speech modulation does not depress reported RSSI. Select <code>Linear dB</code> for all-SDR deployments or <code>RTCM Hybrid Compat</code> when voting alongside hardware RTCM receivers.</li>
-        <li><strong>Experimental Digital-Mode Interference Gate (&#129514; Exp):</strong> Revealed when <strong>&#129514; Exp</strong> is checked in the top bar (default OFF; zero CPU when disabled and <strong>0 ms added audio latency</strong>). Compares baseband IQ envelopes (detecting DMR 30 ms / 16.67 Hz TDMA pulsing) and 48 kHz FM discriminator waveform statistics (2.0–4.8 kHz symbol-clock energy ratio, flat 4FSK/GMSK kurtosis, and transition slew rate) against analog FM voice, dead carriers, CW IDs, and test tones. Strong locked CTCSS signals receive an extra safety margin. Start in <strong>Log Only</strong> mode to observe <code>digital_interference</code> Audit Log entries before switching to <strong>Block &amp; Log</strong>; uncheck at any time to disable immediately.</li>
+        <li><strong>FM De-emphasis:</strong> Leave <em>750 &mu;s FM De-emphasis</em> <strong>unchecked</strong> (flat discriminator audio) for most AllStarLink repeater controllers; enable it if high-frequency pre-emphasis is audible on your link.</li>
+        <li><strong>Squelch Thresholds:</strong> Default <code>Quieting Open = 6.0 dB</code>, <code>Close = 3.5 dB</code>, and <code>Carrier Open = -65 dBFS</code> allow weak portable signals to open cleanly while CTCSS + FM noise quieting reject idle receiver noise.</li>
+        <li><strong>Fast Unkey &amp; Squelch-Tail Eliminator (STE):</strong> Buffers 80 ms of audio lookahead so unkey noise bursts are muted before reaching AllStarLink. <em>Fast Unkey</em> drops COR immediately when strong signals (above <code>Fast Unkey Min</code>, default <code>16.0 dB</code>) unkey cleanly while keeping full <code>Hang / Tail</code> protection for weak mobile signals.</li>
+        <li><strong>BEW RSSI Hold &amp; RSSI Voting Curve:</strong> <em>BEW RSSI Hold</em> keeps RSSI steady during loud speech peaks so voice modulation does not pull down voted RSSI. Select <code>Linear dB</code> for all-SDR systems or <code>RTCM Hybrid Compat</code> when voting alongside hardware RTCM boards.</li>
+        <li><strong>Experimental Digital-Mode Interference Gate (&#129514; Exp):</strong> Revealed when <strong>&#129514; Exp</strong> is checked in the top bar (default OFF; zero CPU when disabled and <strong>0 ms added audio latency</strong>). Compares incoming RF envelopes and audio waveforms to identify DMR, P25, YSF, and D-STAR interference while passing analog FM voice, dead carriers, CW IDs, and test tones. Start in <strong>Log Only</strong> mode to review <code>digital_interference</code> timestamps in the Audit Log before switching to <strong>Block &amp; Log</strong>; uncheck at any time to disable immediately.</li>
         <li><strong>Reset RF / Audio / Squelch Defaults:</strong> Restores standard default manual RF (<code>240 kSPS</code>, <code>35.0 dB</code>, Low-Latency USB), audio (<code>0.80x</code>, flat), and squelch parameters (including turning off experimental gates) while preserving your frequency, PL tone, and AllStarLink voter credentials.</li>
       </ul>
 
@@ -991,9 +1018,10 @@
         <li><strong>Hardware GPS &amp; 1PPS Interfaces:</strong> Supports USB/UART serial receivers (<code>/dev/ttyACM*</code>, <code>/dev/ttyUSB*</code>, Raspberry Pi GPIO UART <code>/dev/serial0</code> / <code>/dev/ttyAMA*</code>, Windows <code>COM*</code>) and Linux kernel 1PPS (<code>/dev/pps0</code> via Raspberry Pi <code>dtoverlay=pps-gpio,gpiopin=18</code> or serial DCD <code>pps-ldisc</code>) with on-demand device scanning in Section 4. Auto-detects or locks to <strong>NMEA 0183</strong>, <strong>u-blox UBX</strong> (<code>NAV-PVT</code> / <code>TIM-TP</code>), or <strong>Trimble TSIP</strong> (<code>0x8F-AB</code> / <code>0x8F-AC</code>).</li>
         <li><strong>Strict RTCM Signal Lock &amp; Holdover:</strong> Requires valid UTC time, navigation fix meeting <code>Min Satellites</code> and <code>Max HDOP</code>, and steady 1PPS pulses for <code>Lock Acquire</code> consecutive seconds (default <code>10s</code>) before asserting <code>LOCKED</code>. Momentary weather or sky-view fades enter monotonic <code>HOLDOVER</code> (default <code>30s</code>). If holdover expires, strict RTCM behavior transitions to <code>UNLOCKED</code>, drops COR cleanly, pauses voted audio TX until GPS re-locks, and resumes automatically upon re-lock. Enable <em>Safety fallback to Serial UTC</em> if you want serial UTC to bridge temporary 1PPS dropouts (logged as an anomaly).</li>
         <li><strong>GPS/DSP Timing Offset &amp; 24h Anomaly Tracking:</strong> Use <em>GPS/DSP Offset (ms)</em> to align SDR USB/DSP capture latency with hardware RTCM receivers in <code>chan_voter</code>'s ring buffer. All holdovers, lock losses, PPS dropouts/jitter, and satellite drops are tracked in a rolling 24-hour window; exceeding the <em>24h Anomaly Escalation</em> threshold (default <code>3</code>) logs a critical Audit event and triggers an Email alert.</li>
-        <li><strong>Failover, Host Flags, QoS &amp; Site Metadata:</strong> Configure an optional <em>Alt Failover Host/Port</em> for automatic peer failover, <em>Follow Host Flags</em> (<code>FlatAudio</code>, <code>NoSubAudibleHPF</code>, <code>SendAudioAlways</code>), <em>UDP QoS DSCP</em> (default <code>48</code> / CS6), and live GPS (or static fallback) site coordinates for Payload Type 2 keep-alives.</li>
+        <li><strong>Failover, Host Options &amp; Site Location:</strong> Configure an optional <em>Alt Failover Host/Port</em> for automatic backup failover, <em>Follow Host Flags</em> to match your AllStarLink host's audio options, <em>UDP QoS DSCP</em> for network priority, and live GPS (or static fallback) site coordinates.</li>
         <li><strong>Voter Audio Deviation Meter (0–5 kHz ASL), Live Audio Gain &amp; RTCM Buffer:</strong> Calibrated to the AllStarLink RX Voice Display standard (<code>3.0 kHz = -13.4 dBFS</code> peak) alongside live output Speech RMS (ASL Node 55553 nominal range: <code>-32 to -25 dBFS</code>). Adjust <strong>Live Audio Gain</strong> and <strong>RTCM TX Buffer</strong> (<code>0–6400</code> samples @ 8 kHz = <code>0–800 ms</code>) live without restarting the receiver.</li>
-        <li><strong>Live Monitoring, Capture &amp; Experimental Tools (&#129514; Exp):</strong> Section 5 provides real-time browser audio monitoring, WAV and raw <code>.cu8</code> IQ recording, Auto-Record TX, Repeater Echo / Auto-Parrot testing, TOML Import/Export, and Diagnostic JSON bundles. Check <strong>&#129514; Exp</strong> in the top-right status bar to reveal experimental <strong>Voice Audio AGC &amp; Soft Limiter</strong> and <strong>Idle RF Baseline / Live Signal Test</strong> calibration tools.</li>
+        <li><strong>DTMF Audio Check &amp; Embedded Voice Parrot:</strong> Enable in Section 5 to let on-air operators check their audio level at any time using DTMF (default code <code>*55</code>, no external software needed). Works in both <strong>single-key</strong> mode (dial <code>*55</code> and speak in the same transmission; leading DTMF tones are automatically trimmed) and <strong>two-key</strong> mode (dial <code>*55</code>, unkey, then speak within 12 seconds). Active speech is graded against AllStarLink Node 55553 levels into 6 built-in voice announcements (<em>very low</em>, <em>low</em>, <em>pretty good</em>, <em>normal</em>, <em>a little high</em>, <em>way too hot</em>), followed by clean parrot playback of the user's voice. Includes automatic loop-prevention lockout, anti-abuse cooldown, and <code>audio_check</code> Audit Log entries.</li>
+        <li><strong>Live Monitoring, Capture &amp; Experimental Tools (&#129514; Exp):</strong> Section 5 provides real-time browser audio monitoring, WAV and raw <code>.cu8</code> IQ recording, Auto-Record TX, Repeater Echo / Auto-Parrot testing, TOML Import/Export, and Diagnostic JSON bundles. Check <strong>&#129514; Exp</strong> in the top-right status bar to reveal experimental <strong>Digital-Mode Interference Gate</strong>, <strong>Voice Audio AGC &amp; Soft Limiter</strong>, and <strong>Idle RF Baseline / Live Signal Test</strong> calibration tools.</li>
       </ul>
 
       <h3>6. Security, Visitor Privacy, Email Reports &amp; Audit Logging</h3>
@@ -1321,6 +1349,12 @@
     $('gpsHoldoverSec').value = g.holdover_sec || 30;
     $('gpsTimingOffsetMs').value = (g.timing_offset_ms != null ? g.timing_offset_ms : 0.0);
     $('gpsAnomalyThresh').value = g.anomaly_24h_threshold || 3;
+    const pr = cfg.parrot || {};
+    $('parrotEnabled').checked = !!pr.enabled;
+    $('parrotDTMFCode').value = pr.dtmf_code || '*55';
+    $('parrotPlayback').checked = pr.playback_audio !== false;
+    $('parrotCooldownSec').value = (pr.cooldown_sec != null ? pr.cooldown_sec : 15);
+    $('parrotMaxRecSec').value = pr.max_record_sec || 12;
     updateGPSVotingHint();
     updateVoterHint();
     const matched = presets.find(p => p.frequency_hz === cfg.sdr.frequency_hz);
@@ -1399,6 +1433,12 @@
     cfg.gps.holdover_sec = parseInt($('gpsHoldoverSec').value, 10) || 30;
     const offMs = parseFloat($('gpsTimingOffsetMs').value); cfg.gps.timing_offset_ms = isNaN(offMs) ? 0.0 : offMs;
     cfg.gps.anomaly_24h_threshold = parseInt($('gpsAnomalyThresh').value, 10) || 3;
+    cfg.parrot = cfg.parrot || {};
+    cfg.parrot.enabled = $('parrotEnabled').checked;
+    cfg.parrot.dtmf_code = ($('parrotDTMFCode').value || '*55').trim().toUpperCase();
+    cfg.parrot.playback_audio = $('parrotPlayback').checked;
+    const pcd = parseInt($('parrotCooldownSec').value, 10); cfg.parrot.cooldown_sec = isNaN(pcd) ? 15 : pcd;
+    cfg.parrot.max_record_sec = parseInt($('parrotMaxRecSec').value, 10) || 12;
     cfg.voter.timing_mode = (!cfg.voter.general_purpose && cfg.gps.enabled) ? 'gps_pps' : 'general_purpose';
     return cfg;
   }
@@ -1583,6 +1623,16 @@
       if (g.last_error) coordParts.push(`Err: ${g.last_error}`);
       else if (g.last_anomaly) coordParts.push(`Last Anomaly: ${g.last_anomaly}`);
       $('valGPSCoords').textContent = coordParts.join(' · ');
+    }
+
+    const ac = st.last_audio_check;
+    const acEl = $('valLastAudioCheck');
+    if (ac && ac.verdict_phrase) {
+      const ts = (ac.timestamp || '').replace('T', ' ').slice(11, 19);
+      acEl.textContent = `Last Audio Check (${ts} UTC · ${ac.trigger_code}): "${ac.verdict_phrase}" (RMS ${ac.active_rms_dbfs.toFixed(1)} dBFS, Peak ${ac.peak_dev_khz.toFixed(2)} kHz, ${ac.speech_duration_sec.toFixed(1)}s)`;
+      acEl.classList.remove('hidden');
+    } else {
+      acEl.classList.add('hidden');
     }
 
     recording = !!st.recording;
@@ -1920,7 +1970,7 @@
       const tr = document.createElement('tr');
       const cls = (ev.type === 'ip_blocked' || ev.type === 'vuln_probe' || ev.type === 'login_fail' || ev.type === 'gps_anomaly' || ev.type === 'health_fault') ? 'b-err'
         : (ev.type === 'config_changed' || ev.type === 'gain_changed' || ev.type === 'defaults_reset' || ev.type === 'repeater_tx' || ev.type === 'audit_cleared' || ev.type === 'password_changed' || ev.type === 'user_deleted' || ev.type === 'digital_interference') ? 'b-warn'
-        : (ev.type === 'login_ok' || ev.type === 'user_created' || ev.type === 'gps_locked' || ev.type === 'email_test' || ev.type === 'email_digest' || ev.type === 'webhook_test') ? 'b-ok' : 'b-info';
+        : (ev.type === 'login_ok' || ev.type === 'user_created' || ev.type === 'gps_locked' || ev.type === 'email_test' || ev.type === 'email_digest' || ev.type === 'webhook_test' || ev.type === 'audio_check') ? 'b-ok' : 'b-info';
       const ts = (ev.timestamp || '').replace('T', ' ').slice(0, 19);
       const td1 = document.createElement('td'); td1.textContent = ts;
       const td2 = document.createElement('td'); td2.innerHTML = `<span class="badge ${cls}">${ev.type}</span>`;
@@ -2323,7 +2373,7 @@
       el.textContent = 'Strict RTCM GPS Voting Mode active: audio TX is timestamped via GPS/1PPS and gated on lock/holdover.';
       el.classList.remove('hidden');
     } else if (gpsOn && gp) {
-      el.textContent = 'GPS active in General-Purpose mode (live Payload Type 2 coordinates + anomaly monitoring; uncheck General-Purpose above for GPS-disciplined voting).';
+      el.textContent = 'GPS active in General-Purpose mode (live site coordinates + anomaly monitoring; uncheck General-Purpose above for GPS-synchronized voting).';
       el.classList.remove('hidden');
     } else {
       el.classList.add('hidden');
@@ -2562,6 +2612,13 @@
     } finally {
       $('btnDigestNow').disabled = false;
     }
+  });
+
+  $('btnPreviewPrompt').addEventListener('click', () => {
+    const level = $('promptPreviewSel').value || 'normal';
+    const el = $('promptPreviewAudio');
+    el.src = `/api/audio/prompt?level=${encodeURIComponent(level)}&_=${Date.now()}`;
+    el.play().catch(e => showError('Audio preview blocked by browser: ' + String(e)));
   });
 
   // Spectrum vs Waterfall vertical split (draggable handle + Layout dropdown)
