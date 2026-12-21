@@ -365,19 +365,19 @@ func TestAudioLevelerTamesOverDrivenAndBoostsWeakStations(t *testing.T) {
 		t.Fatalf("expected strong AGC cut (< -4.0 dB) on 7 kHz over-driven audio, got %.2f dB", lev.GainDB())
 	}
 
-	// 2. Weak / under-deviated station (~800 Hz peak deviation -> +/-0.16 amplitude, speech-like modulation).
+	// 2. Weak / under-deviated station (-36 dBFS quiet HT voice -> +/-0.022 amplitude):
+	// must amplify quickly within 200 ms and lift by > +10 dB.
 	lev.Reset()
 	var sumSq float64
 	var weakCount int
-	for f := 0; f < 40; f++ { // 800 ms
+	for f := 0; f < 20; f++ { // 400 ms total
 		for i := 0; i < frameLen; i++ {
 			tSec := float64(f*frameLen+i) / sr
-			// Speech-like crest factor (~0.065 RMS, 0.16 peak, above -28 dBFS gate)
-			env := 0.5 + 0.5*math.Sin(2.0*math.Pi*4.0*tSec)
-			samples[i] = 0.16 * env * math.Sin(2.0*math.Pi*800.0*tSec)
+			env := 0.65 + 0.35*math.Sin(2.0*math.Pi*4.0*tSec)
+			samples[i] = 0.035 * env * math.Sin(2.0*math.Pi*800.0*tSec)
 		}
 		lev.ProcessFrame(samples[:], true)
-		if f >= 20 {
+		if f >= 10 { // after 200 ms, boost must already be locked in
 			for _, v := range samples {
 				sumSq += v * v
 				weakCount++
@@ -385,24 +385,24 @@ func TestAudioLevelerTamesOverDrivenAndBoostsWeakStations(t *testing.T) {
 		}
 	}
 	outRMSDBFS := 10.0 * math.Log10(sumSq/float64(weakCount)+1e-12)
-	if lev.GainDB() < 2.0 {
-		t.Fatalf("expected AGC boost (> +2.0 dB) on weak under-deviated station, got %.2f dB", lev.GainDB())
+	if lev.GainDB() < 9.5 {
+		t.Fatalf("expected fast strong AGC boost (>= +9.5 dB) on weak under-deviated station, got %.2f dB", lev.GainDB())
 	}
-	if outRMSDBFS < -22.0 || outRMSDBFS > -13.0 {
-		t.Fatalf("expected weak station lifted into AllStarLink-safe -22..-13 dBFS range, got %.1f dBFS", outRMSDBFS)
+	if outRMSDBFS < -26.0 || outRMSDBFS > -13.0 {
+		t.Fatalf("expected weak station lifted into AllStarLink-safe -26..-13 dBFS range, got %.1f dBFS", outRMSDBFS)
 	}
 
-	// 3. Silent / weak-signal hiss (-32 dBFS, below -28 dBFS voice-activity gate): must NOT boost hiss!
+	// 3. Dead-carrier / silent floor (-48 dBFS, below -42 dBFS voice-activity gate): must NOT boost silence!
 	lev.Reset()
 	for f := 0; f < 30; f++ {
 		for i := 0; i < frameLen; i++ {
 			tSec := float64(f*frameLen+i) / sr
-			samples[i] = 0.025 * math.Sin(2.0*math.Pi*1200.0*tSec)
+			samples[i] = 0.004 * math.Sin(2.0*math.Pi*1200.0*tSec)
 		}
 		lev.ProcessFrame(samples[:], true)
 	}
 	if math.Abs(lev.GainDB()) > 0.01 {
-		t.Fatalf("expected voice-activity gate to hold gain at 0.0 dB during low-level hiss, got %.2f dB", lev.GainDB())
+		t.Fatalf("expected voice-activity gate to hold gain at 0.0 dB during dead-carrier silence, got %.2f dB", lev.GainDB())
 	}
 }
 
@@ -525,7 +525,13 @@ func TestDualTimescaleFastUnkeyStrongVsWeak(t *testing.T) {
 	if !st.SquelchOpen {
 		t.Fatalf("expected squelch open on strong signal, got %+v", st)
 	}
-	// Abrupt unkey: sub-frame noise spikes back to -2 dB.
+	// Loud speech splatter on a solidly keyed 5W HT (carrier steady at -25 dBFS, 5 ms sub-frame noise spikes to -2 dB):
+	// must NOT false-unkey or chop squelch!
+	splash := sqStrong.UpdateDetailed(dsp.SquelchInput{CarrierDBFS: -25, NoisePowerDB: -14.0, MaxSubNoiseDB: -2.0, HasSubNoise: true, VoiceRMS: 0.35})
+	if !splash.SquelchOpen || splash.FastUnkey {
+		t.Fatalf("expected steady-carrier 5W HT speech splatter NOT to fast-unkey, got %+v", splash)
+	}
+	// Abrupt genuine unkey: carrier drops and sub-frame noise spikes back to -2 dB.
 	unkey := sqStrong.UpdateDetailed(dsp.SquelchInput{CarrierDBFS: -80, NoisePowerDB: -2.5, MaxSubNoiseDB: -2.0, HasSubNoise: true})
 	if unkey.SquelchOpen || !unkey.FastUnkey || unkey.RSSI != 0 {
 		t.Fatalf("expected immediate fast-unkey COR drop on strong signal, got %+v", unkey)
@@ -733,9 +739,9 @@ func TestHostAudioFlagsOverridePLFilter(t *testing.T) {
 
 func TestOutPeakDevCalibratedToAllStarLink3kHzRef(t *testing.T) {
 	// Synthesize a 1 kHz FM tone at 2500 Hz RF deviation (0.50 normalized amplitude before audio_gain).
-	// Set audio_gain so post-gain 1 kHz tone peak = 6991/32767 = 0.21335 (AllStarLink 3.0 kHz alignment ref):
-	//   audio_gain = 0.21335 / 0.50 = 0.4267
-	// Expect OutPeakDevHz to report ~3000 Hz (+/- 250 Hz), matching chan_simpleusb / RTCM Menu 97.
+	// Set audio_gain so post-gain 1 kHz tone peak = 0.4135 (AllStarLink chan_voter 3.0 kHz ref = 60% of 0 dBm0 0.6891):
+	//   audio_gain = 0.4135 / 0.50 = 0.827
+	// Expect OutPeakDevHz to report ~3000 Hz (+/- 250 Hz), matching chan_voter.c ulaw_digital_milliwatt scaling.
 	cfg := config.Default()
 	cfg.SDR.SynthProfile = "steady"
 	cfg.SDR.SynthCTCSSHz = 100.0
@@ -743,7 +749,7 @@ func TestOutPeakDevCalibratedToAllStarLink3kHzRef(t *testing.T) {
 	cfg.SDR.SynthSNRDB = 35.0
 	cfg.DSP.MaxDeviationHz = 5000.0
 	cfg.DSP.Deemphasis = false
-	cfg.DSP.AudioGain = 0.4267
+	cfg.DSP.AudioGain = 0.827
 	cfg.Squelch.Mode = "ctcss"
 	cfg.Squelch.CTCSSHz = 100.0
 

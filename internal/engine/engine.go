@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"runtime"
 	"sync"
@@ -50,6 +51,7 @@ type StateSnapshot struct {
 	LiveCalibration   *LiveSignalCalibration `json:"live_calibration,omitempty"`
 	Voter             voter.Status           `json:"voter"`
 	GPS               gps.Status             `json:"gps"`
+	Parrot            ParrotStatus           `json:"parrot"`
 	LastAudioCheck    *AudioCheckRecord      `json:"last_audio_check,omitempty"`
 	Latest            telemetry.Snapshot     `json:"latest"`
 	HasTelemetry      bool                   `json:"has_telemetry"`
@@ -57,15 +59,22 @@ type StateSnapshot struct {
 
 // DiagnosticBundle is exported by CLI (--diag-out) and Web UI ("Download Diagnostics").
 type DiagnosticBundle struct {
-	Version     string               `json:"version"`
-	OS          string               `json:"os"`
-	Arch        string               `json:"arch"`
-	GeneratedAt time.Time            `json:"generated_at"`
-	Config      config.Config        `json:"config"`
-	Voter       voter.Status         `json:"voter"`
-	GPS         gps.Status           `json:"gps"`
-	LastError   string               `json:"last_error,omitempty"`
-	Snapshots   []telemetry.Snapshot `json:"snapshots"`
+	Version             string                 `json:"version"`
+	OS                  string                 `json:"os"`
+	Arch                string                 `json:"arch"`
+	GeneratedAt         time.Time              `json:"generated_at"`
+	EffectiveDeemphasis bool                   `json:"effective_deemphasis"`
+	LiveGainCapable     bool                   `json:"live_gain_capable"`
+	Config              config.Config          `json:"config"`
+	Voter               voter.Status           `json:"voter"`
+	GPS                 gps.Status             `json:"gps"`
+	Parrot              ParrotStatus           `json:"parrot"`
+	LastAudioCheck      *AudioCheckRecord      `json:"last_audio_check,omitempty"`
+	RFBaseline          *RFBaseline            `json:"rf_baseline,omitempty"`
+	LiveCalib           *LiveSignalCalibration `json:"live_calib,omitempty"`
+	RecentAudit         any                    `json:"recent_audit,omitempty"`
+	LastError           string                 `json:"last_error,omitempty"`
+	Snapshots           []telemetry.Snapshot   `json:"snapshots"`
 }
 
 // Engine manages a reconfigurable live SDR -> DSP -> Audio/Voter pipeline
@@ -84,6 +93,8 @@ type Engine struct {
 	doneCh                chan struct{}
 	voterCli              *voter.UDPClient
 	lastVoter             voter.Status
+	voterPaused           bool
+	voterPauseReason      string
 	gpsMgr                *gps.Manager
 	lastGPS               gps.Status
 	onGPSAnomaly          func(gps.AnomalyEvent)
@@ -91,6 +102,7 @@ type Engine struct {
 	onDigitalInterference func(DigitalInterferenceEvent)
 	onAudioCheck          func(AudioCheckRecord)
 	lastAudioCheck        *AudioCheckRecord
+	dtmfParrot            *dtmfParrotState
 	pipeline              *dsp.Pipeline
 	gainCtrl              sdr.GainController
 	gainMgr               *SmartGainController
@@ -104,16 +116,20 @@ type Engine struct {
 	audioSubs map[chan []byte]struct{}
 
 	// Diagnostic WAV capture buffer (max ~60 seconds @ 8 kHz 16-bit mono = 960 KB)
-	recMu          sync.Mutex
-	recording      bool
-	autoRec        bool
-	autoParrot     bool
-	autoRecActive  bool
-	recSeq         uint64
-	recSamples     []int16
-	maxRecSamps    int
-	voterPlaying   bool
-	playbackCancel context.CancelFunc
+	recMu             sync.Mutex
+	recording         bool
+	autoRec           bool
+	autoParrot        bool
+	autoRecActive     bool
+	recSeq            uint64
+	recSamples        []int16
+	maxRecSamps       int
+	voterPlaying      bool
+	playBuf           []byte
+	playOff           int
+	playDelayFrames   int
+	playHoldoffFrames int
+	playSentAny       bool
 
 	// Diagnostic raw IQ (.cu8) capture buffer (capped at 16 MB: ~8.7s @ 960 kSPS, ~35s @ 240 kSPS)
 	iqRecMu    sync.Mutex
@@ -219,11 +235,29 @@ func (e *Engine) recordAudioCheck(rec AudioCheckRecord) {
 }
 
 func (e *Engine) emitHealthFault(kind, severity, details string) {
+	log.Printf("health_fault [%s/%s]: %s", kind, severity, details)
 	e.mu.RLock()
 	fn := e.onHealthFault
 	e.mu.RUnlock()
 	if fn != nil {
 		fn(kind, severity, details)
+	}
+}
+
+// SetVoterPaused pauses or resumes chan_voter authentication and UDP transmission
+// while keeping the SDR/DSP pipeline running (e.g. while a hardware RTCM backup is active).
+func (e *Engine) SetVoterPaused(paused bool, reason string) {
+	e.mu.Lock()
+	e.voterPaused = paused
+	if paused {
+		e.voterPauseReason = reason
+	} else {
+		e.voterPauseReason = ""
+	}
+	vcli := e.voterCli
+	e.mu.Unlock()
+	if vcli != nil {
+		vcli.SetPaused(paused, reason)
 	}
 }
 
@@ -279,7 +313,11 @@ func (e *Engine) Start(cfg config.Config) error {
 
 	var voterCli *voter.UDPClient
 	if cfg.Voter.Enabled {
-		voterCli, err = voter.NewUDPClient(cfg.Voter, clock)
+		e.mu.RLock()
+		startPaused := e.voterPaused
+		pauseReason := e.voterPauseReason
+		e.mu.RUnlock()
+		voterCli, err = voter.NewUDPClientWithPause(cfg.Voter, clock, startPaused, pauseReason)
 		if err != nil {
 			if gpsMgr != nil {
 				gpsMgr.Stop()
@@ -303,6 +341,12 @@ func (e *Engine) Start(cfg config.Config) error {
 				} else {
 					pipeline.ClearHostAudioFlags()
 				}
+				e.mu.RLock()
+				dp := e.dtmfParrot
+				e.mu.RUnlock()
+				if dp != nil {
+					dp.SetFlatInput(!pipeline.EffectiveDeemphasis())
+				}
 			})
 		}
 	}
@@ -312,6 +356,11 @@ func (e *Engine) Start(cfg config.Config) error {
 		gainCtrl = gc
 	}
 	gainMgr := NewSmartGainController(cfg.SDR.GainMode, cfg.SDR.GainDB, cfg.SDR.GainMaxDB)
+	if gainCtrl != nil && gainMgr.Mode() == "smart_auto" {
+		if initGain := gainMgr.CurrentGainDB(); math.Abs(initGain-cfg.SDR.GainDB) > 0.05 {
+			_ = gainCtrl.SetGainDB(initGain)
+		}
+	}
 
 	doneCh := make(chan struct{})
 	e.mu.Lock()
@@ -386,7 +435,12 @@ func (e *Engine) runLoop(
 	clipStreakFrames := 0
 	prevDigitalDetected := false
 	var lastDigitalLogAt time.Time
-	dtmfParrot := newDTMFParrotState(cfg.Parrot)
+	dtmfParrot := newDTMFParrotState(cfg.Parrot, !pipeline.EffectiveDeemphasis())
+	e.mu.Lock()
+	e.dtmfParrot = dtmfParrot
+	e.mu.Unlock()
+	// Re-sync once immediately in case host flags arrived while starting runLoop.
+	dtmfParrot.SetFlatInput(!pipeline.EffectiveDeemphasis())
 
 	defer close(doneCh)
 	defer func() {
@@ -434,6 +488,7 @@ func (e *Engine) runLoop(
 		e.running = false
 		e.voterCli = nil
 		e.gpsMgr = nil
+		e.dtmfParrot = nil
 		e.pipeline = nil
 		e.gainCtrl = nil
 		e.calibrating = false
@@ -441,7 +496,18 @@ func (e *Engine) runLoop(
 		e.lastVoter = finalVoter
 		e.lastGPS = finalGPS
 		e.mu.Unlock()
+		e.recMu.Lock()
+		e.voterPlaying = false
+		e.playBuf = nil
+		e.playOff = 0
+		e.playDelayFrames = 0
+		e.playHoldoffFrames = 0
+		e.playSentAny = false
+		e.recMu.Unlock()
 	}()
+
+	liveBackend := cfg.SDR.Backend == "rtlsdr" || cfg.SDR.Backend == "rtl_tcp"
+	var lastSDRErrFault time.Time
 
 	for {
 		select {
@@ -451,19 +517,115 @@ func (e *Engine) runLoop(
 		}
 
 		filled := 0
+		var readErr error
 		for filled < len(iqBuf) {
 			n, rerr := src.ReadIQ(iqBuf[filled:])
 			filled += n
 			if rerr != nil {
-				if errors.Is(rerr, io.EOF) || ctx.Err() != nil {
-					return
-				}
-				readErrors++
-				msg := fmt.Sprintf("iq read error: %v", rerr)
-				e.setError(msg)
-				e.emitHealthFault("sdr_read_error", "critical", fmt.Sprintf("SDR capture stopped on %s: %v", src.Name(), rerr))
+				readErr = rerr
+				break
+			}
+		}
+		if readErr != nil {
+			if ctx.Err() != nil {
 				return
 			}
+			if !liveBackend && errors.Is(readErr, io.EOF) {
+				return
+			}
+			readErrors++
+			msg := fmt.Sprintf("iq read error: %v", readErr)
+			e.setError(msg)
+			if lastSDRErrFault.IsZero() || time.Since(lastSDRErrFault) >= 60*time.Second {
+				lastSDRErrFault = time.Now()
+				e.emitHealthFault("sdr_read_error", "critical", fmt.Sprintf("SDR capture interrupted on %s: %v", src.Name(), readErr))
+			} else {
+				log.Printf("sdr read error on %s: %v", src.Name(), readErr)
+			}
+
+			// Always drop COR cleanly on chan_voter before attempting recovery or exiting.
+			if voterCli != nil && prevVoterTXActive {
+				var quiet voter.Frame
+				quiet.Timestamp = clock.NextFrameTimestamp()
+				quiet.RSSI = 0
+				for i := range quiet.Mulaw {
+					quiet.Mulaw[i] = 0xFF
+				}
+				_ = voterCli.SendAudioFrameNow(quiet)
+				prevVoterTXActive = false
+			}
+			// Publish idle telemetry so Web UI & external watchdogs immediately see signal drop.
+			e.hub.Publish(telemetry.Snapshot{
+				Timestamp:       time.Now().UTC(),
+				Backend:         src.Name(),
+				FrequencyHz:     cfg.SDR.FrequencyHz,
+				SampleRateHz:    src.SampleRateHz(),
+				ChannelBWHz:     cfg.DSP.ChannelBWHz,
+				CarrierDBFS:     -120,
+				AudioRMSDBFS:    -120,
+				FramesProcessed: frames,
+				IQReadErrors:    readErrors,
+			})
+
+			if !liveBackend {
+				return
+			}
+
+			// Live SDR backend (rtlsdr / rtl_tcp): close broken helper and auto-reconnect
+			// with bounded backoff so USB stalls or rtl_tcp drops self-recover cleanly.
+			_ = src.Close()
+			backoff := 2 * time.Second
+			recovered := false
+			for attempt := 1; !recovered; attempt++ {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(backoff):
+				}
+				newSrc, serr := sdr.NewSource(ctx, cfg.SDR)
+				if serr != nil {
+					readErrors++
+					e.setError(fmt.Sprintf("sdr reconnect attempt %d failed: %v", attempt, serr))
+					log.Printf("sdr reconnect attempt %d failed (%s): %v", attempt, cfg.SDR.Backend, serr)
+					backoff *= 2
+					if backoff > 10*time.Second {
+						backoff = 10 * time.Second
+					}
+					continue
+				}
+				if newSrc.SampleRateHz() != cfg.SDR.SampleRateHz {
+					_ = newSrc.Close()
+					e.setError(fmt.Sprintf("sdr reconnect sample rate mismatch: got %d, expected %d", newSrc.SampleRateHz(), cfg.SDR.SampleRateHz))
+					continue
+				}
+				src = newSrc
+				if op, ok := src.(sdr.OffsetProvider); ok {
+					pipeline.SetTuningOffsetHz(op.TuningOffsetHz())
+				} else {
+					pipeline.SetTuningOffsetHz(0)
+				}
+				pipeline.ResetSquelchNoiseFloor()
+				var newGC sdr.GainController
+				if gc, ok := src.(sdr.GainController); ok && gc.SupportsLiveGain() {
+					newGC = gc
+					if gainMgr != nil {
+						if gMode := gainMgr.Mode(); gMode == "hw_agc" {
+							_ = newGC.SetHardwareAGC(true)
+						} else if curG := gainMgr.CurrentGainDB(); curG >= 0 {
+							_ = newGC.SetGainDB(curG)
+						}
+					}
+				}
+				gainCtrl = newGC
+				e.mu.Lock()
+				e.gainCtrl = newGC
+				e.sourceName = src.Name()
+				e.lastErr = ""
+				e.mu.Unlock()
+				log.Printf("sdr capture recovered on %s after %d reconnect attempt(s)", src.Name(), attempt)
+				recovered = true
+			}
+			continue
 		}
 
 		iqFreq := cfg.SDR.FrequencyHz
@@ -488,16 +650,38 @@ func (e *Engine) runLoop(
 		// (required by VOTER Protocol v1.0 General-Purpose mode).
 		frameTS := clock.TickFrame()
 
-		// Stream 20 ms G.711 mu-law + RSSI frames to chan_voter when squelch/PL is open
-		// (unless a manual/auto parrot playback clip is currently transmitting over voter).
-		// In strict RTCM GPS voting mode (!GeneralPurpose), voting TX is gated on GPS lock/holdover:
-		// when lock expires, drop COR cleanly and resume automatically upon re-lock.
+		// Stream 20 ms G.711 mu-law + RSSI frames to chan_voter on the exact single monotonic frameTS.
+		// Synchronized repeater playback (DTMF Audio Check, Auto-Parrot, Send Over Repeater, Test Voice)
+		// takes ownership of the voter TX stream using the exact same single clock so chan_voter's
+		// sequence/timestamp ring buffer stays 100% locked with +1 per 20 ms.
 		votingAllowed := true
 		if !cfg.Voter.GeneralPurpose {
 			votingAllowed = gpsMgr != nil && gpsMgr.Tracker().IsVotingAllowed()
 		}
-		if voterCli != nil && !e.isVoterPlaying() {
-			if votingAllowed && res.Squelch.SquelchOpen {
+		if e.isCalibrating() {
+			votingAllowed = false
+		}
+		if voterCli != nil {
+			playFrame, hasPlay, sendPlayClose, playOwned := e.nextVoterPlaybackFrame()
+			if playOwned {
+				if hasPlay {
+					_ = voterCli.SendAudioFrame(voter.Frame{
+						Timestamp: frameTS,
+						RSSI:      255,
+						Mulaw:     playFrame,
+					})
+					prevVoterTXActive = true
+				} else if sendPlayClose {
+					var quiet voter.Frame
+					quiet.Timestamp = frameTS
+					quiet.RSSI = 0
+					for i := range quiet.Mulaw {
+						quiet.Mulaw[i] = 0xFF // mu-law silence
+					}
+					_ = voterCli.SendAudioFrame(quiet)
+					prevVoterTXActive = false
+				}
+			} else if votingAllowed && res.Squelch.SquelchOpen {
 				_ = voterCli.SendAudioFrame(voter.Frame{
 					Timestamp: frameTS,
 					RSSI:      res.Squelch.RSSI,
@@ -517,7 +701,7 @@ func (e *Engine) runLoop(
 			// Periodically check voter connection / failover transitions (~1 Hz = every 50 frames).
 			if frames%50 == 0 {
 				vst := voterCli.Status()
-				if prevVoterAuth && !vst.Authenticated {
+				if prevVoterAuth && !vst.Authenticated && !vst.Paused {
 					e.emitHealthFault("voter_disconnected", "warn", fmt.Sprintf("AllStarLink chan_voter link lost to %s (%s)", vst.RemoteAddr, vst.LastError))
 				}
 				if !prevVoterAlt && vst.UsingAltHost {
@@ -537,25 +721,31 @@ func (e *Engine) runLoop(
 			clipStreakFrames = 0
 		}
 		e.fanOutAudio(res.PCM16[:])
-		e.handleAutoRecord(res.Squelch.SquelchOpen, prevSquelchOpen)
-		e.recordAudio(res.PCM16[:])
-		now := time.Now().UTC()
-		if rec, replyMulaw := dtmfParrot.ProcessFrame(now, res.PCM16[:], res.Squelch.SquelchOpen, prevSquelchOpen, e.isVoterPlaying()); rec != nil {
+		nowMono := time.Now()
+		nowUTC := nowMono.UTC()
+		voterBusy := e.isVoterPlaying()
+		if rec, replyMulaw := dtmfParrot.ProcessFrame(nowMono, res.PCM16[:], res.Squelch.SquelchOpen, prevSquelchOpen, voterBusy); rec != nil {
 			if len(replyMulaw) > 0 && voterCli != nil {
-				if err := e.playMulawOverVoter(350*time.Millisecond, replyMulaw); err != nil {
+				if err := e.queueVoterMulaw(360*time.Millisecond, replyMulaw); err != nil {
 					rec.PlaybackSent = false
+					dtmfParrot.SetStatusText("TX skipped: " + err.Error())
 				}
 			} else {
 				rec.PlaybackSent = false
+				dtmfParrot.SetStatusText("TX skipped: voter not enabled")
 			}
 			e.recordAudioCheck(*rec)
+		}
+		if !voterBusy {
+			e.handleAutoRecord(res.Squelch.SquelchOpen, prevSquelchOpen)
+			e.recordAudio(res.PCM16[:])
 		}
 		prevSquelchOpen = res.Squelch.SquelchOpen
 
 		// Smart Auto RF Gain (fast anti-clip protection + slow non-pumping recovery).
 		if res.Squelch.DigitalModeDetected {
-			if !prevDigitalDetected && (lastDigitalLogAt.IsZero() || now.Sub(lastDigitalLogAt) >= 15*time.Second) {
-				lastDigitalLogAt = now
+			if !prevDigitalDetected && (lastDigitalLogAt.IsZero() || nowMono.Sub(lastDigitalLogAt) >= 15*time.Second) {
+				lastDigitalLogAt = nowMono
 				actionLabel := "logged only"
 				if res.Squelch.DigitalGated {
 					actionLabel = "squelch gated"
@@ -564,7 +754,7 @@ func (e *Engine) runLoop(
 					res.Squelch.DigitalModeType, float64(cfg.SDR.FrequencyHz)/1e6, actionLabel,
 					res.Squelch.DigitalConfidence*100, res.Squelch.CarrierDBFS, res.Squelch.RawQuietingDB, res.CTCSS.Matched)
 				e.emitDigitalInterference(DigitalInterferenceEvent{
-					Timestamp:   now,
+					Timestamp:   nowUTC,
 					FrequencyHz: cfg.SDR.FrequencyHz,
 					Mode:        res.Squelch.DigitalModeType,
 					Confidence:  res.Squelch.DigitalConfidence,
@@ -579,7 +769,7 @@ func (e *Engine) runLoop(
 		}
 		prevDigitalDetected = res.Squelch.DigitalModeDetected
 		if gainCtrl != nil && gainMgr != nil {
-			if newGain, changed := gainMgr.Update(now, res.ADCClipPercent, res.WidebandDBFS, res.Squelch.CarrierDBFS, res.Squelch.SquelchOpen); changed {
+			if newGain, changed := gainMgr.Update(nowMono, res.ADCClipPercent, res.WidebandDBFS, res.Squelch.CarrierDBFS, res.Squelch.SquelchOpen); changed {
 				_ = gainCtrl.SetGainDB(newGain)
 			}
 		}
@@ -592,10 +782,11 @@ func (e *Engine) runLoop(
 		}
 
 		snap := telemetry.Snapshot{
-			Timestamp:           now,
+			Timestamp:           nowUTC,
 			Backend:             src.Name(),
 			FrequencyHz:         cfg.SDR.FrequencyHz,
 			SampleRateHz:        src.SampleRateHz(),
+			ChannelBWHz:         cfg.DSP.ChannelBWHz,
 			CarrierPresent:      res.Squelch.CarrierPresent,
 			CarrierDBFS:         res.Squelch.CarrierDBFS,
 			NoiseFloorDB:        res.Squelch.NoiseFloorDB,
@@ -741,33 +932,22 @@ func (e *Engine) isVoterPlaying() bool {
 // StopVoterPlayback immediately halts any in-progress repeater clip playback.
 func (e *Engine) StopVoterPlayback() {
 	e.recMu.Lock()
-	cancel := e.playbackCancel
-	e.recMu.Unlock()
-	if cancel != nil {
-		cancel()
+	if e.voterPlaying {
+		e.playBuf = nil
+		e.playOff = 0
+		e.playDelayFrames = 0
+		e.playHoldoffFrames = 0
+		if !e.playSentAny {
+			e.voterPlaying = false
+		}
 	}
+	e.recMu.Unlock()
 }
 
 // PlayRecordedOverVoter streams the captured WAV clip over the authenticated AllStarLink
-// chan_voter link at 20 ms cadence (with a closing RSSI=0 frame on finish or cancel).
+// chan_voter link synchronized to runLoop's single 20 ms clock (with a closing RSSI=0 frame).
 func (e *Engine) PlayRecordedOverVoter(initialDelay time.Duration) error {
-	e.mu.RLock()
-	running := e.running
-	vcli := e.voterCli
-	e.mu.RUnlock()
-
-	if !running || vcli == nil {
-		return errors.New("start receiver with AllStarLink chan_voter enabled first")
-	}
-	if !vcli.Status().Authenticated {
-		return errors.New("AllStarLink chan_voter is not authenticated yet")
-	}
-
 	e.recMu.Lock()
-	if e.voterPlaying {
-		e.recMu.Unlock()
-		return errors.New("repeater playback is already in progress")
-	}
 	if len(e.recSamples) < dsp.AudioFrameSamples {
 		e.recMu.Unlock()
 		return errors.New("no recorded audio clip available to send")
@@ -778,84 +958,11 @@ func (e *Engine) PlayRecordedOverVoter(initialDelay time.Duration) error {
 	if n > maxPlaySamps {
 		n = maxPlaySamps
 	}
-	samples := make([]int16, n)
-	copy(samples, e.recSamples[:n])
-	ctx, cancel := context.WithCancel(context.Background())
-	e.voterPlaying = true
-	e.playbackCancel = cancel
+	mulawBuf := make([]byte, n)
+	dsp.EncodeMulaw(e.recSamples[:n], mulawBuf)
 	e.recMu.Unlock()
 
-	go func() {
-		defer func() {
-			cancel()
-			e.recMu.Lock()
-			e.voterPlaying = false
-			e.playbackCancel = nil
-			e.recMu.Unlock()
-		}()
-
-		if initialDelay > 0 {
-			timer := time.NewTimer(initialDelay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
-		}
-
-		// Stream 20 ms G.711 mu-law frames spaced in real time so live RX/voter pacing stays smooth.
-		ticker := time.NewTicker(20 * time.Millisecond)
-		defer ticker.Stop()
-
-		var pcmFrame [dsp.AudioFrameSamples]int16
-		var mulaw [dsp.AudioFrameSamples]byte
-		sentAny := false
-
-		for off := 0; off < len(samples); off += dsp.AudioFrameSamples {
-			select {
-			case <-ctx.Done():
-				goto sendClose
-			default:
-			}
-
-			end := off + dsp.AudioFrameSamples
-			if end > len(samples) {
-				end = len(samples)
-			}
-			for i := range pcmFrame {
-				pcmFrame[i] = 0
-			}
-			copy(pcmFrame[:], samples[off:end])
-			dsp.EncodeMulaw(pcmFrame[:], mulaw[:])
-
-			if err := vcli.SendAudioFrame(voter.Frame{
-				RSSI:  240,
-				Mulaw: mulaw,
-			}); err != nil {
-				goto sendClose
-			}
-			sentAny = true
-
-			select {
-			case <-ctx.Done():
-				goto sendClose
-			case <-ticker.C:
-			}
-		}
-
-	sendClose:
-		if sentAny {
-			var quiet voter.Frame
-			quiet.RSSI = 0
-			for i := range quiet.Mulaw {
-				quiet.Mulaw[i] = 0xFF // mu-law silence
-			}
-			_ = vcli.SendAudioFrameNow(quiet)
-		}
-	}()
-
-	return nil
+	return e.queueVoterMulaw(initialDelay, mulawBuf)
 }
 
 func (e *Engine) handleAutoRecord(squelchOpen, prevOpen bool) {
@@ -1070,11 +1177,19 @@ func (e *Engine) SetLiveVoterBuffer(samples int) (config.Config, error) {
 	return cfg, nil
 }
 
-// CalibrateRFBaseline probes the idle RF environment across R820T gain steps (up to 42.1 dB)
-// to find the highest weak-signal-friendly baseline gain with 0% idle ADC clipping.
+func (e *Engine) isCalibrating() bool {
+	e.mu.RLock()
+	c := e.calibrating
+	e.mu.RUnlock()
+	return c
+}
+
+// CalibrateRFBaseline thoroughly probes the idle RF environment across R820T gain steps
+// (low -> high) to map linearity, detect intermodulation onset, and choose the cleanest
+// fixed manual RF gain with 0% clipping and ample overload headroom.
 func (e *Engine) CalibrateRFBaseline(ctx context.Context) (RFBaseline, config.Config, error) {
 	e.mu.Lock()
-	if !e.running || e.gainCtrl == nil || e.gainMgr == nil {
+	if !e.running {
 		e.mu.Unlock()
 		return RFBaseline{}, e.Config(), errors.New("start a live RTL-SDR or rtl_tcp receiver first before calibrating RF baseline")
 	}
@@ -1083,111 +1198,208 @@ func (e *Engine) CalibrateRFBaseline(ctx context.Context) (RFBaseline, config.Co
 		return RFBaseline{}, e.Config(), errors.New("RF calibration is already in progress")
 	}
 	e.calibrating = true
-	e.calibrateStatus = "Probing idle RF noise floor across R820T gain steps (do not transmit)..."
+	e.calibrateStatus = "Probing idle RF noise floor (keep channel clear, do not transmit)..."
 	gc := e.gainCtrl
 	gm := e.gainMgr
 	pipe := e.pipeline
 	sampleRate := e.cfg.SDR.SampleRateHz
+	curGain := e.cfg.SDR.GainDB
+	if gm != nil && gm.CurrentGainDB() >= 0 {
+		curGain = gm.CurrentGainDB()
+	}
 	e.mu.Unlock()
 
-	gm.SetPaused(true)
+	if gm != nil {
+		gm.SetPaused(true)
+	}
+	if pipe != nil {
+		pipe.SetCalibrationBypass(true)
+	}
 	defer func() {
 		if pipe != nil {
+			pipe.SetCalibrationBypass(false)
 			pipe.ResetSquelchNoiseFloor()
 		}
-		gm.SetPaused(false)
+		if gm != nil {
+			gm.SetPaused(false)
+		}
 		e.mu.Lock()
 		e.calibrating = false
 		e.calibrateStatus = ""
 		e.mu.Unlock()
 	}()
 
-	sub, unsub := e.hub.Subscribe(64)
+	sub, unsub := e.hub.Subscribe(128)
 	defer unsub()
 
-	settle := 250 * time.Millisecond
-	if sampleRate <= 288000 {
-		settle = 480 * time.Millisecond
-	}
-
-	// 8 well-spaced R820T gain steps (~6s worst-case even at 288 kSPS, well under 25s timeout).
-	probes := []float64{40.2, 36.4, 32.8, 28.0, 22.9, 16.6, 8.7, 0.0}
-	var chosenGain float64
-	var chosenWB, chosenCar, chosenClip float64
-	found := false
-
-	for idx, g := range probes {
-		e.mu.Lock()
-		e.calibrateStatus = fmt.Sprintf("Probing idle RF at %.1f dB (step %d/%d)...", g, idx+1, len(probes))
-		e.mu.Unlock()
-
-		if err := gc.SetGainDB(g); err != nil {
-			return RFBaseline{}, e.Config(), fmt.Errorf("set probe gain %.1f dB: %w", g, err)
-		}
-		gm.SetState(gm.Mode(), g, 0)
-
-		// Flush stale USB frames during settle period.
-		settleTimer := time.NewTimer(settle)
-	settleLoop:
+	measureIdleStep := func(gainDB float64, minWait, maxWait time.Duration, minSamples int) (RFBaselineStep, error) {
+		var wbVals, carVals, nfVals []float64
+		var maxClip float64
+		startAt := time.Now()
+		deadline := time.NewTimer(maxWait)
+		defer deadline.Stop()
 		for {
 			select {
 			case <-ctx.Done():
-				settleTimer.Stop()
-				return RFBaseline{}, e.Config(), ctx.Err()
-			case <-sub:
-			case <-settleTimer.C:
-				break settleLoop
-			}
-		}
-
-		// Measure fresh frames at this gain step.
-		var wbSum, carSum, maxClip float64
-		var count int
-		measureDeadline := time.NewTimer(700 * time.Millisecond)
-	measureLoop:
-		for count < 6 {
-			select {
-			case <-ctx.Done():
-				measureDeadline.Stop()
-				return RFBaseline{}, e.Config(), ctx.Err()
+				return RFBaselineStep{}, ctx.Err()
 			case snap, ok := <-sub:
 				if !ok {
-					break measureLoop
+					goto done
 				}
-				wbSum += snap.WidebandDBFS
-				carSum += snap.CarrierDBFS
+				wbVals = append(wbVals, snap.WidebandDBFS)
+				carVals = append(carVals, snap.CarrierDBFS)
+				nfVals = append(nfVals, snap.NoiseFloorDB)
 				if snap.ADCClipPercent > maxClip {
 					maxClip = snap.ADCClipPercent
 				}
-				count++
-			case <-measureDeadline.C:
-				break measureLoop
+				if len(wbVals) >= minSamples && time.Since(startAt) >= minWait {
+					goto done
+				}
+			case <-deadline.C:
+				goto done
 			}
 		}
-		measureDeadline.Stop()
-		if count == 0 {
-			continue
+	done:
+		return RFBaselineStep{
+			GainDB:         gainDB,
+			WidebandDBFS:   math.Round(medianFloat64(wbVals)*10) / 10,
+			ChannelDBFS:    math.Round(medianFloat64(carVals)*10) / 10,
+			NoiseFloorDB:   math.Round(medianFloat64(nfVals)*10) / 10,
+			ADCClipPercent: math.Round(maxClip*100) / 100,
+			Samples:        len(wbVals),
+		}, nil
+	}
+
+	var steps []RFBaselineStep
+	sweptAll := false
+	hitCeilingLimit := false
+	chosenGain := curGain
+	var chosenWB, chosenCar, chosenClip float64
+
+	if gc == nil {
+		// Low-Latency USB (rtl_sdr) fixes gain at launch; measure a thorough 3-second idle snapshot at current gain.
+		e.mu.Lock()
+		e.calibrateStatus = fmt.Sprintf("Measuring 3s idle RF baseline at fixed %.1f dB (uncheck Low-Latency USB for full multi-step sweep)...", curGain)
+		e.mu.Unlock()
+		st, err := measureIdleStep(curGain, 2800*time.Millisecond, 3600*time.Millisecond, 100)
+		if err != nil {
+			return RFBaseline{}, e.Config(), err
 		}
-		avgWB := wbSum / float64(count)
-		avgCar := carSum / float64(count)
+		if st.Samples == 0 {
+			return RFBaseline{}, e.Config(), errors.New("no telemetry samples received during idle baseline")
+		}
+		steps = append(steps, st)
+		chosenGain = st.GainDB
+		chosenWB = st.WidebandDBFS
+		chosenCar = st.ChannelDBFS
+		chosenClip = st.ADCClipPercent
+	} else {
+		// Full multi-step low-to-high sweep across 7 R820T gain steps (~12-15s total).
+		// Settle strictly exceeds rtl_tcp's worst-case 546 ms USB block @ 240 kSPS.
+		settle := 350 * time.Millisecond
+		if sampleRate <= 288000 {
+			settle = 850 * time.Millisecond
+		}
+		probes := []float64{8.7, 16.6, 22.9, 28.0, 32.8, 36.4, 40.2}
+		sweptAll = true
 
-		chosenGain = g
-		chosenWB = avgWB
-		chosenCar = avgCar
-		chosenClip = maxClip
+		for idx, g := range probes {
+			e.mu.Lock()
+			e.calibrateStatus = fmt.Sprintf("Sweeping idle RF at %.1f dB (step %d/%d)...", g, idx+1, len(probes))
+			e.mu.Unlock()
 
-		// Require 0% clipping and ~11 dB idle wideband headroom so weak distant HTs keep full sensitivity.
-		if maxClip < 0.05 && avgWB <= -11.0 {
-			found = true
-			break
+			if err := gc.SetGainDB(g); err != nil {
+				return RFBaseline{}, e.Config(), fmt.Errorf("set probe gain %.1f dB: %w", g, err)
+			}
+			if gm != nil {
+				gm.SetState(gm.Mode(), g, 0)
+			}
+
+			// Flush stale USB frames during settle period.
+			settleTimer := time.NewTimer(settle)
+		settleLoop:
+			for {
+				select {
+				case <-ctx.Done():
+					settleTimer.Stop()
+					return RFBaseline{}, e.Config(), ctx.Err()
+				case <-sub:
+				case <-settleTimer.C:
+					break settleLoop
+				}
+			}
+			settleTimer.Stop()
+
+			st, err := measureIdleStep(g, 650*time.Millisecond, 1400*time.Millisecond, 25)
+			if err != nil {
+				return RFBaseline{}, e.Config(), err
+			}
+			if st.Samples == 0 {
+				continue
+			}
+			if len(steps) > 0 {
+				prev := steps[len(steps)-1]
+				dGain := st.GainDB - prev.GainDB
+				dWB := st.WidebandDBFS - prev.WidebandDBFS
+				st.LinearityDelta = math.Round((dWB-dGain)*10) / 10
+			}
+			steps = append(steps, st)
+			// Stop sweeping higher once ADC clipping or severe wideband overload appears.
+			if st.ADCClipPercent >= 0.5 || st.WidebandDBFS > -8.0 {
+				break
+			}
+		}
+
+		// If even 8.7 dB clipped or overloaded, also probe 0.0 dB minimum gain.
+		if len(steps) > 0 && (steps[0].ADCClipPercent >= 0.05 || steps[0].WidebandDBFS > -14.0) {
+			_ = gc.SetGainDB(0.0)
+			if gm != nil {
+				gm.SetState(gm.Mode(), 0.0, 0)
+			}
+			time.Sleep(settle)
+			for len(sub) > 0 {
+				<-sub
+			}
+			if st0, err := measureIdleStep(0.0, 650*time.Millisecond, 1400*time.Millisecond, 25); err == nil && st0.Samples > 0 {
+				steps = append([]RFBaselineStep{st0}, steps...)
+			}
+		}
+
+		// Select highest clean linear step with 0% clip, <= -14.0 dBFS wideband, and no non-linear intermod jump.
+		chosenIdx := -1
+		for i, st := range steps {
+			if st.ADCClipPercent >= 0.05 || st.WidebandDBFS > -14.0 {
+				hitCeilingLimit = true
+				break
+			}
+			if i > 0 && st.LinearityDelta > 2.5 {
+				// Out-of-band intermodulation jumped faster than linear gain — stay at prior clean step
+				// and cap MaxGainCeilingDB here so Smart Auto never climbs into this non-linear step!
+				hitCeilingLimit = true
+				break
+			}
+			chosenIdx = i
+			// Once idle wideband enters the -19..-14 dBFS sweet spot cleanly, stop climbing further.
+			if st.WidebandDBFS >= -19.0 {
+				hitCeilingLimit = true
+				break
+			}
+		}
+		if chosenIdx < 0 {
+			if len(steps) > 0 {
+				chosenIdx = 0
+			}
+		}
+		if chosenIdx >= 0 {
+			chosenGain = steps[chosenIdx].GainDB
+			chosenWB = steps[chosenIdx].WidebandDBFS
+			chosenCar = steps[chosenIdx].ChannelDBFS
+			chosenClip = steps[chosenIdx].ADCClipPercent
 		}
 	}
 
-	if !found {
-		chosenGain = 0.0
-	}
 	maxCeiling := chosenGain
-	if chosenWB <= -15.0 {
+	if !hitCeilingLimit && chosenWB <= -18.0 {
 		maxCeiling, _ = sdr.SnapR820TGain(chosenGain + 3.5)
 	}
 	if maxCeiling > 42.1 {
@@ -1197,7 +1409,27 @@ func (e *Engine) CalibrateRFBaseline(ctx context.Context) (RFBaseline, config.Co
 		maxCeiling = chosenGain
 	}
 
+	// Calibrate carrier squelch thresholds cleanly above the measured idle channel noise floor
+	// so carrier squelch actually closes on idle RF instead of staying stuck open at -65 dBFS.
+	recCarOpen := math.Round(chosenCar + 4.0)
+	if recCarOpen < -75.0 {
+		recCarOpen = -75.0
+	} else if recCarOpen > -35.0 {
+		recCarOpen = -35.0
+	}
+	recCarClose := recCarOpen - 3.0
+
 	label, notes := classifyRFEnvironment(chosenGain, chosenWB, chosenClip)
+	if !sweptAll {
+		notes += fmt.Sprintf(" Idle channel %.1f dBFS -> Carrier Squelch %.0f/%.0f dBFS (uncheck Low-Latency USB to sweep all gain steps).", chosenCar, recCarOpen, recCarClose)
+	} else {
+		capReason := ""
+		if hitCeilingLimit {
+			capReason = fmt.Sprintf(" Ceiling capped at %.1f dB (above this, non-linear noise/intermod rose).", maxCeiling)
+		}
+		notes += fmt.Sprintf(" Swept %d steps; idle channel %.1f dBFS -> tuned Carrier Squelch to %.0f/%.0f dBFS.%s",
+			len(steps), chosenCar, recCarOpen, recCarClose, capReason)
+	}
 	baseline := RFBaseline{
 		CalibratedAt:     time.Now().UTC(),
 		RecommendedGain:  chosenGain,
@@ -1206,35 +1438,47 @@ func (e *Engine) CalibrateRFBaseline(ctx context.Context) (RFBaseline, config.Co
 		ChannelDBFS:      chosenCar,
 		ADCClipPercent:   chosenClip,
 		SampleRateHz:     sampleRate,
+		SweptAllSteps:    sweptAll,
+		Steps:            steps,
 		EnvironmentLabel: label,
 		Notes:            notes,
 	}
 
-	_ = gc.SetGainDB(chosenGain)
-	targetMode := gm.Mode()
-	if targetMode == "hw_agc" || targetMode == "" {
-		targetMode = "manual"
+	if gc != nil {
+		_ = gc.SetGainDB(chosenGain)
 	}
-	gm.SetState(targetMode, chosenGain, maxCeiling)
-	if pipe != nil {
-		pipe.ResetSquelchNoiseFloor()
+	targetMode := "manual"
+	if gm != nil {
+		targetMode = gm.Mode()
+		if targetMode == "hw_agc" || targetMode == "" {
+			targetMode = "manual"
+		}
+		gm.SetState(targetMode, chosenGain, maxCeiling)
 	}
 
 	e.mu.Lock()
 	e.cfg.SDR.GainMode = targetMode
 	e.cfg.SDR.GainDB = chosenGain
 	e.cfg.SDR.GainMaxDB = maxCeiling
+	e.cfg.Squelch.CarrierOpenDBFS = recCarOpen
+	e.cfg.Squelch.CarrierCloseDBFS = recCarClose
+	nextSql := e.cfg.Squelch
 	bCopy := baseline
 	e.rfBaseline = &bCopy
 	cfg := e.cfg
 	e.mu.Unlock()
 
+	if pipe != nil {
+		pipe.UpdateSquelchConfig(nextSql)
+		pipe.ResetSquelchNoiseFloor()
+	}
+
 	return baseline, cfg, nil
 }
 
-// CalibrateLiveSignal waits for a live keyed transmission (e.g. a weak/distant handheld or mobile),
-// sweeps RF gain steps around the current baseline to maximize FM Quieting (SNR) with 0% ADC clipping,
-// and measures pre-AGC voice RMS to tune dsp.audio_gain cleanly for 3.5 kHz deviation.
+// CalibrateLiveSignal waits for a live keyed transmission, sweeps RF gain steps (when live gain
+// control is available) to maximize FM Quieting (SNR) with 0% ADC clipping, and measures 3-5 seconds
+// of active speech to calibrate dsp.audio_gain cleanly for 3.0 kHz chan_voter alignment.
 func (e *Engine) CalibrateLiveSignal(ctx context.Context) (LiveSignalCalibration, config.Config, error) {
 	e.mu.Lock()
 	if !e.running {
@@ -1246,7 +1490,7 @@ func (e *Engine) CalibrateLiveSignal(ctx context.Context) (LiveSignalCalibration
 		return LiveSignalCalibration{}, e.Config(), errors.New("calibration is already in progress")
 	}
 	e.calibrating = true
-	e.calibrateStatus = "Waiting for live TX... Key up and speak normally for 4–6 seconds!"
+	e.calibrateStatus = "Waiting for live TX (up to 15s)... Key up and speak normally for 6–10 seconds!"
 	gc := e.gainCtrl
 	gm := e.gainMgr
 	pipe := e.pipeline
@@ -1264,6 +1508,9 @@ func (e *Engine) CalibrateLiveSignal(ctx context.Context) (LiveSignalCalibration
 	if gm != nil {
 		gm.SetPaused(true)
 	}
+	if pipe != nil {
+		pipe.SetCalibrationBypass(true)
+	}
 	setStatus := func(msg string) {
 		e.mu.Lock()
 		e.calibrateStatus = msg
@@ -1271,6 +1518,7 @@ func (e *Engine) CalibrateLiveSignal(ctx context.Context) (LiveSignalCalibration
 	}
 	defer func() {
 		if pipe != nil {
+			pipe.SetCalibrationBypass(false)
 			pipe.ResetSquelchNoiseFloor()
 		}
 		if gm != nil {
@@ -1285,8 +1533,8 @@ func (e *Engine) CalibrateLiveSignal(ctx context.Context) (LiveSignalCalibration
 	sub, unsub := e.hub.Subscribe(128)
 	defer unsub()
 
-	// Phase 1: Wait up to 12 seconds for a live keyed signal (squelch open or >= 6 dB quieting).
-	waitTimer := time.NewTimer(12 * time.Second)
+	// Phase 1: Wait up to 15 seconds for a live keyed signal (squelch open or >= 5 dB quieting).
+	waitTimer := time.NewTimer(15 * time.Second)
 	detected := false
 	for !detected {
 		select {
@@ -1294,23 +1542,24 @@ func (e *Engine) CalibrateLiveSignal(ctx context.Context) (LiveSignalCalibration
 			waitTimer.Stop()
 			return LiveSignalCalibration{}, e.Config(), ctx.Err()
 		case <-waitTimer.C:
-			return LiveSignalCalibration{}, e.Config(), errors.New("no live signal detected within 12 seconds — key up on the target frequency and try again")
+			return LiveSignalCalibration{}, e.Config(), errors.New("no live signal detected within 15 seconds — key up on the target frequency and try again")
 		case snap, ok := <-sub:
 			if !ok {
 				waitTimer.Stop()
 				return LiveSignalCalibration{}, e.Config(), errors.New("telemetry stream closed")
 			}
-			if snap.SquelchOpen || snap.QuietingDB >= 6.0 {
+			if snap.SquelchOpen || snap.QuietingDB >= 5.0 {
 				detected = true
 			}
 		}
 	}
 	waitTimer.Stop()
 
-	// Phase 2: Sweep RF gain around current/baseline gain to maximize weak-signal FM Quieting with 0% clip.
-	settle := 240 * time.Millisecond
+	// Phase 2: Sweep RF gain around current/baseline gain (when rtl_tcp live gain is active).
+	// Settle strictly exceeds rtl_tcp's worst-case 546 ms USB block @ 240 kSPS!
+	settle := 350 * time.Millisecond
 	if sampleRate <= 288000 {
-		settle = 550 * time.Millisecond
+		settle = 850 * time.Millisecond
 	}
 
 	bestGain := curGain
@@ -1319,9 +1568,11 @@ func (e *Engine) CalibrateLiveSignal(ctx context.Context) (LiveSignalCalibration
 	bestRSSI := uint8(0)
 	bestClip := 0.0
 	bestValid := false
+	rfSwept := false
+	var steps []LiveCalibStep
 
 	if gc != nil {
-		setStatus("Signal detected! Sweeping RF gain for peak weak-signal quieting — keep talking...")
+		rfSwept = true
 		_, baseIdx := sdr.SnapR820TGain(curGain)
 		maxAllowedIdx := len(sdr.R820TGainSteps) - 1
 		for i, v := range sdr.R820TGainSteps {
@@ -1329,8 +1580,8 @@ func (e *Engine) CalibrateLiveSignal(ctx context.Context) (LiveSignalCalibration
 				maxAllowedIdx = i
 			}
 		}
-		// Test [current, +1 step, +2 steps (for weak HTs), -1 step, -2 steps (if strong/intermod)]
-		offsets := []int{0, 1, 2, -1, -2}
+		// Test [current, -2 steps, -1 step, +1 step, +2 steps] around current gain.
+		offsets := []int{0, -2, -1, 1, 2}
 		seenIdx := make(map[int]bool)
 		var candidates []float64
 		for _, off := range offsets {
@@ -1347,7 +1598,8 @@ func (e *Engine) CalibrateLiveSignal(ctx context.Context) (LiveSignalCalibration
 			}
 		}
 
-		for _, g := range candidates {
+		for idx, g := range candidates {
+			setStatus(fmt.Sprintf("Signal locked! Sweeping RF gain %.1f dB (%d/%d) — keep keyed & talking...", g, idx+1, len(candidates)))
 			if err := gc.SetGainDB(g); err != nil {
 				continue
 			}
@@ -1355,7 +1607,7 @@ func (e *Engine) CalibrateLiveSignal(ctx context.Context) (LiveSignalCalibration
 				gm.SetState(gm.Mode(), g, 0)
 			}
 
-			// Settle
+			// Settle past USB block latency.
 			st := time.NewTimer(settle)
 		liveSettle:
 			for {
@@ -1368,13 +1620,14 @@ func (e *Engine) CalibrateLiveSignal(ctx context.Context) (LiveSignalCalibration
 					break liveSettle
 				}
 			}
+			st.Stop()
 
-			// Measure 8 frames (~160 ms) while keyed
-			var qSum, carSum, rssiSum, maxClip float64
-			var activeCount int
-			mt := time.NewTimer(450 * time.Millisecond)
+			// Measure >= 15 active frames (deadline 1400 ms > 546 ms rtl_tcp block @ 240 kSPS!).
+			var qVals, carVals, wbVals []float64
+			var rssiSum, maxClip float64
+			mt := time.NewTimer(1400 * time.Millisecond)
 		liveMeasure:
-			for activeCount < 8 {
+			for len(qVals) < 15 {
 				select {
 				case <-ctx.Done():
 					mt.Stop()
@@ -1384,13 +1637,13 @@ func (e *Engine) CalibrateLiveSignal(ctx context.Context) (LiveSignalCalibration
 						break liveMeasure
 					}
 					if snap.SquelchOpen || snap.QuietingDB >= 4.0 {
-						qSum += snap.QuietingDB
-						carSum += snap.CarrierDBFS
+						qVals = append(qVals, snap.QuietingDB)
+						carVals = append(carVals, snap.CarrierDBFS)
+						wbVals = append(wbVals, snap.WidebandDBFS)
 						rssiSum += float64(snap.RSSI)
 						if snap.ADCClipPercent > maxClip {
 							maxClip = snap.ADCClipPercent
 						}
-						activeCount++
 					}
 				case <-mt.C:
 					break liveMeasure
@@ -1398,13 +1651,23 @@ func (e *Engine) CalibrateLiveSignal(ctx context.Context) (LiveSignalCalibration
 			}
 			mt.Stop()
 
-			if activeCount < 3 {
+			if len(qVals) < 4 {
 				// User unkeyed mid-sweep; stop sweeping and use best so far.
 				break
 			}
-			avgQ := qSum / float64(activeCount)
-			avgCar := carSum / float64(activeCount)
-			avgRSSI := uint8(math.Round(rssiSum / float64(activeCount)))
+			medQ := medianFloat64(qVals)
+			medCar := medianFloat64(carVals)
+			medWB := medianFloat64(wbVals)
+			avgRSSI := uint8(math.Round(rssiSum / float64(len(qVals))))
+			steps = append(steps, LiveCalibStep{
+				GainDB:         g,
+				QuietingDB:     math.Round(medQ*10) / 10,
+				CarrierDBFS:    math.Round(medCar*10) / 10,
+				WidebandDBFS:   math.Round(medWB*10) / 10,
+				RSSI:           avgRSSI,
+				ADCClipPercent: math.Round(maxClip*100) / 100,
+				Samples:        len(qVals),
+			})
 
 			// Score: strongly prefer 0% clipping (< 0.1%), then highest FM Quieting (SNR).
 			// Within 0.8 dB quieting tie, prefer lower RF gain for extra headroom.
@@ -1416,35 +1679,49 @@ func (e *Engine) CalibrateLiveSignal(ctx context.Context) (LiveSignalCalibration
 			} else if clean && !prevClean {
 				better = true
 			} else if clean == prevClean {
-				if avgQ > bestQuiet+0.8 {
+				if medQ > bestQuiet+0.8 {
 					better = true
-				} else if math.Abs(avgQ-bestQuiet) <= 0.8 && g < bestGain {
+				} else if math.Abs(medQ-bestQuiet) <= 0.8 && g < bestGain {
 					better = true
 				}
 			}
 			if better {
 				bestValid = true
 				bestGain = g
-				bestQuiet = avgQ
-				bestCarrier = avgCar
+				bestQuiet = medQ
+				bestCarrier = medCar
 				bestRSSI = avgRSSI
 				bestClip = maxClip
 			}
 		}
 
-		// Lock in winning RF gain before measuring voice audio level.
+		// Lock in winning RF gain and let USB settle before measuring voice audio level.
 		_ = gc.SetGainDB(bestGain)
+		st := time.NewTimer(settle)
+	postLockSettle:
+		for {
+			select {
+			case <-ctx.Done():
+				st.Stop()
+				return LiveSignalCalibration{}, e.Config(), ctx.Err()
+			case <-sub:
+			case <-st.C:
+				break postLockSettle
+			}
+		}
+		st.Stop()
 	}
 
-	// Phase 3: Measure pre-AGC speech RMS at optimal RF gain to calibrate Audio Output Gain.
-	setStatus("Measuring voice audio level at optimal RF gain — keep speaking normally...")
+	// Phase 3: Measure 3–5 seconds of active pre-AGC speech RMS, deviation, quieting, and PL SNR.
+	setStatus(fmt.Sprintf("Measuring voice & squelch quality at %.1f dB — keep speaking normally for 3–5s...", bestGain))
 	var speechLinSum float64
 	var speechFrames int
-	var qSum, carSum, rssiSum float64
-	var activeFrames int
-	audioDeadline := time.NewTimer(1800 * time.Millisecond)
+	var qVals, carVals, plSNRVals, peakKHzVals []float64
+	var rssiSum, maxAudioClip float64
+	var inactiveStreak int
+	audioDeadline := time.NewTimer(5000 * time.Millisecond)
 audioLoop:
-	for speechFrames < 45 {
+	for speechFrames < 150 {
 		select {
 		case <-ctx.Done():
 			audioDeadline.Stop()
@@ -1454,14 +1731,29 @@ audioLoop:
 				break audioLoop
 			}
 			if snap.SquelchOpen || snap.QuietingDB >= 4.0 {
-				qSum += snap.QuietingDB
-				carSum += snap.CarrierDBFS
+				inactiveStreak = 0
+				qVals = append(qVals, snap.QuietingDB)
+				carVals = append(carVals, snap.CarrierDBFS)
 				rssiSum += float64(snap.RSSI)
-				activeFrames++
-				// Only average active speech frames (> -34 dBFS), ignoring pauses between words.
-				if snap.PreAGCAudioRMSDBFS > -34.0 {
+				if snap.ADCClipPercent > maxAudioClip {
+					maxAudioClip = snap.ADCClipPercent
+				}
+				if snap.CTCSSSNRDB > 0 {
+					plSNRVals = append(plSNRVals, snap.CTCSSSNRDB)
+				}
+				if snap.OutPeakDevHz > 0 {
+					peakKHzVals = append(peakKHzVals, snap.OutPeakDevHz/1000.0)
+				}
+				// Average active speech frames (> -38 dBFS), ignoring pauses between words.
+				if snap.PreAGCAudioRMSDBFS > -38.0 {
 					speechLinSum += math.Pow(10.0, snap.PreAGCAudioRMSDBFS/10.0)
 					speechFrames++
+				}
+			} else if speechFrames >= 25 {
+				// Operator unkeyed after speaking at least 0.5s; wait ~400 ms (20 frames) then finish cleanly.
+				inactiveStreak++
+				if inactiveStreak >= 20 {
+					break audioLoop
 				}
 			}
 		case <-audioDeadline.C:
@@ -1470,10 +1762,19 @@ audioLoop:
 	}
 	audioDeadline.Stop()
 
-	if !bestValid && activeFrames > 0 {
-		bestQuiet = qSum / float64(activeFrames)
-		bestCarrier = carSum / float64(activeFrames)
-		bestRSSI = uint8(math.Round(rssiSum / float64(activeFrames)))
+	if !bestValid && len(qVals) > 0 {
+		bestQuiet = medianFloat64(qVals)
+		bestCarrier = medianFloat64(carVals)
+		bestRSSI = uint8(math.Round(rssiSum / float64(len(qVals))))
+		bestClip = maxAudioClip
+	}
+	medPLSNR := 0.0
+	if len(plSNRVals) > 0 {
+		medPLSNR = math.Round(medianFloat64(plSNRVals)*10) / 10
+	}
+	p85PeakKHz := 0.0
+	if len(peakKHzVals) > 0 {
+		p85PeakKHz = math.Round(medianFloat64(peakKHzVals)*100) / 100
 	}
 
 	recAudioGain := curAudioGain
@@ -1481,25 +1782,74 @@ audioLoop:
 	audioNote := "No voice modulation detected (carrier only) — audio gain kept unchanged."
 	if speechFrames >= 5 {
 		measuredAudioDBFS = 10.0 * math.Log10(speechLinSum/float64(speechFrames)+1e-12)
-		// Target pre-AGC speech RMS of -15.0 dBFS (~3.5 kHz nominal peaks with ~10 dB speech crest factor).
-		deltaDB := -15.0 - measuredAudioDBFS
+		// Target pre-AGC speech RMS of -19.0 dBFS (~3.0 kHz chan_voter nominal peaks).
+		deltaDB := -19.0 - measuredAudioDBFS
 		rec := curAudioGain * math.Pow(10.0, deltaDB/20.0)
-		if rec < 0.5 {
-			rec = 0.5
-		} else if rec > 2.5 {
-			rec = 2.5
+		if rec < 0.30 {
+			rec = 0.30
+		} else if rec > 2.50 {
+			rec = 2.50
 		}
-		recAudioGain = math.Round(rec*10.0) / 10.0
-		audioNote = fmt.Sprintf("Voice RMS %.1f dBFS -> tuned audio_gain to %.1fx (centered for 3.5 kHz AGC).", measuredAudioDBFS, recAudioGain)
+		recAudioGain = math.Round(rec*20.0) / 20.0 // 0.05x resolution
+		audioNote = fmt.Sprintf("Voice RMS %.1f dBFS (%d frames, %.1fs speech) -> tuned audio_gain to %.2fx (target -19 dBFS / 3.0 kHz).",
+			measuredAudioDBFS, speechFrames, float64(speechFrames)*0.02, recAudioGain)
 	}
 
+	// Cap MaxGainCeilingDB below any higher tested step that degraded quieting (>2.5 dB drop) or clipped!
 	maxCeiling, _ := sdr.SnapR820TGain(bestGain + 3.5)
+	for _, st := range steps {
+		if st.GainDB > bestGain && (st.ADCClipPercent >= 0.1 || st.QuietingDB < bestQuiet-2.5) {
+			if bestGain < maxCeiling {
+				maxCeiling = bestGain
+			}
+		}
+	}
 	if maxCeiling > 42.1 {
 		maxCeiling = 42.1
 	}
 	if maxCeiling < bestGain {
 		maxCeiling = bestGain
 	}
+
+	// Evaluate & calibrate squelch thresholds against the live test signal (and idle baseline if available).
+	e.mu.Lock()
+	nextSql := e.cfg.Squelch
+	idleChDBFS := -120.0
+	if e.rfBaseline != nil {
+		idleChDBFS = e.rfBaseline.ChannelDBFS
+	}
+	e.mu.Unlock()
+
+	sqlNotes := ""
+	if bestCarrier > -100.0 {
+		// Ensure Carrier Open stays safely below this live signal (at least 6 dB margin)
+		// while staying above the idle channel floor if known.
+		wantOpen := nextSql.CarrierOpenDBFS
+		if wantOpen > bestCarrier-6.0 {
+			wantOpen = math.Round(bestCarrier - 6.0)
+		}
+		if idleChDBFS > -100.0 && wantOpen < idleChDBFS+3.0 && bestCarrier > idleChDBFS+6.0 {
+			wantOpen = math.Round(idleChDBFS + 3.0)
+		}
+		if wantOpen < -75.0 {
+			wantOpen = -75.0
+		} else if wantOpen > -35.0 {
+			wantOpen = -35.0
+		}
+		nextSql.CarrierOpenDBFS = wantOpen
+		nextSql.CarrierCloseDBFS = wantOpen - 3.0
+	}
+	if bestQuiet >= 18.0 {
+		qMax := math.Round(bestQuiet + 4.0)
+		if qMax < 25.0 {
+			qMax = 25.0
+		} else if qMax > 40.0 {
+			qMax = 40.0
+		}
+		nextSql.QuietingMaxDB = qMax
+	}
+	sqlNotes = fmt.Sprintf(" Squelch calibrated: Carrier %.0f/%.0f dBFS, QuietingMax %.0f dB.",
+		nextSql.CarrierOpenDBFS, nextSql.CarrierCloseDBFS, nextSql.QuietingMaxDB)
 
 	if gm != nil {
 		// Preserve user's chosen gain mode (prefer manual over hw_agc; never force smart_auto).
@@ -1511,12 +1861,15 @@ audioLoop:
 	}
 	if pipe != nil {
 		pipe.SetAudioGain(recAudioGain)
+		pipe.UpdateSquelchConfig(nextSql)
 		pipe.ResetSquelchNoiseFloor()
 	}
 
-	rfNote := fmt.Sprintf("Peak quieting %.1f dB (RSSI %d, Car %.1f dBFS, Clip %.1f%%) at %.1f dB RF gain.",
-		bestQuiet, bestRSSI, bestCarrier, bestClip, bestGain)
-	if bestQuiet < 10.0 {
+	rfNote := fmt.Sprintf("Quieting %.1f dB (RSSI %d, Car %.1f dBFS, PL SNR %.1f dB, Clip %.1f%%) at %.1f dB RF gain (ceiling %.1f dB).",
+		bestQuiet, bestRSSI, bestCarrier, medPLSNR, bestClip, bestGain, maxCeiling)
+	if !rfSwept {
+		rfNote += " (Fixed Low-Latency USB gain — uncheck Low-Latency USB to also sweep RF gain steps.)"
+	} else if bestQuiet < 10.0 {
 		rfNote += " Weak signal — consider a 2m bandpass filter/preamp or higher antenna."
 	}
 
@@ -1524,14 +1877,18 @@ audioLoop:
 		CalibratedAt:         time.Now().UTC(),
 		OptimalRFGainDB:      bestGain,
 		MaxGainCeilingDB:     maxCeiling,
-		MeasuredQuietingDB:   bestQuiet,
-		MeasuredCarrierDBFS:  bestCarrier,
+		MeasuredQuietingDB:   math.Round(bestQuiet*10) / 10,
+		MeasuredCarrierDBFS:  math.Round(bestCarrier*10) / 10,
 		MeasuredRSSI:         bestRSSI,
-		MeasuredADCClipPct:   bestClip,
-		MeasuredAudioRMSDBFS: measuredAudioDBFS,
+		MeasuredADCClipPct:   math.Round(bestClip*100) / 100,
+		MeasuredCTCSSSNRDB:   medPLSNR,
+		MeasuredAudioRMSDBFS: math.Round(measuredAudioDBFS*10) / 10,
+		MeasuredPeakDevKHz:   p85PeakKHz,
 		RecommendedAudioGain: recAudioGain,
 		AudioSamplesUsed:     speechFrames,
-		Notes:                rfNote + " " + audioNote,
+		RFGainSwept:          rfSwept,
+		Steps:                steps,
+		Notes:                rfNote + sqlNotes + " " + audioNote,
 	}
 
 	e.mu.Lock()
@@ -1541,6 +1898,7 @@ audioLoop:
 	e.cfg.SDR.GainDB = bestGain
 	e.cfg.SDR.GainMaxDB = maxCeiling
 	e.cfg.DSP.AudioGain = recAudioGain
+	e.cfg.Squelch = nextSql
 	rCopy := result
 	e.liveCalib = &rCopy
 	cfg := e.cfg
@@ -1577,7 +1935,16 @@ func (e *Engine) State() StateSnapshot {
 		ac := *e.lastAudioCheck
 		lastAudioCheck = &ac
 	}
+	dp := e.dtmfParrot
+	cfgParrot := e.cfg.Parrot
 	e.mu.RUnlock()
+
+	var parrotStat ParrotStatus
+	if dp != nil {
+		parrotStat = dp.Status(time.Now())
+	} else {
+		parrotStat = ParrotStatus{Enabled: cfgParrot.Enabled, TriggerCode: cfgParrot.DTMFCode, StatusText: "Stopped"}
+	}
 
 	vstat := lastV
 	if vcli != nil {
@@ -1637,6 +2004,7 @@ func (e *Engine) State() StateSnapshot {
 		LiveCalibration:   liveCalib,
 		Voter:             vstat,
 		GPS:               gstat,
+		Parrot:            parrotStat,
 		LastAudioCheck:    lastAudioCheck,
 		Latest:            latest,
 		HasTelemetry:      hasLatest,
@@ -1645,6 +2013,10 @@ func (e *Engine) State() StateSnapshot {
 
 // ExportDiagnosticJSON returns a redacted diagnostic bundle for troubleshooting.
 func (e *Engine) ExportDiagnosticJSON() ([]byte, error) {
+	return e.ExportDiagnosticJSONWithAudit(nil)
+}
+
+func (e *Engine) ExportDiagnosticJSONWithAudit(recentAudit any) ([]byte, error) {
 	e.mu.RLock()
 	safeCfg := e.cfg
 	lastErr := e.lastErr
@@ -1652,7 +2024,30 @@ func (e *Engine) ExportDiagnosticJSON() ([]byte, error) {
 	lastV := e.lastVoter
 	gpsMgr := e.gpsMgr
 	lastG := e.lastGPS
+	dp := e.dtmfParrot
+	pipe := e.pipeline
+	liveGain := e.gainCtrl != nil
+	var lastAC *AudioCheckRecord
+	if e.lastAudioCheck != nil {
+		cp := *e.lastAudioCheck
+		lastAC = &cp
+	}
+	var rfBase *RFBaseline
+	if e.rfBaseline != nil {
+		cp := *e.rfBaseline
+		rfBase = &cp
+	}
+	var liveCal *LiveSignalCalibration
+	if e.liveCalib != nil {
+		cp := *e.liveCalib
+		liveCal = &cp
+	}
 	e.mu.RUnlock()
+
+	effDeemph := safeCfg.DSP.Deemphasis
+	if pipe != nil {
+		effDeemph = pipe.EffectiveDeemphasis()
+	}
 
 	if safeCfg.Voter.ClientPassword != "" {
 		safeCfg.Voter.ClientPassword = "***REDACTED***"
@@ -1684,16 +2079,37 @@ func (e *Engine) ExportDiagnosticJSON() ([]byte, error) {
 		gstat.State = gps.StateDisabled
 	}
 
+	var pstat ParrotStatus
+	if dp != nil {
+		pstat = dp.Status(time.Now())
+	} else {
+		pstat = ParrotStatus{
+			Enabled:      safeCfg.Parrot.Enabled,
+			TriggerCode:  safeCfg.Parrot.DTMFCode,
+			Preset:       safeCfg.Parrot.Preset,
+			VoiceEngine:  safeCfg.Parrot.VoiceEngine,
+			VoiceProfile: safeCfg.Parrot.VoiceProfile,
+			StatusText:   "Stopped",
+		}
+	}
+
 	bundle := DiagnosticBundle{
-		Version:     e.version,
-		OS:          runtime.GOOS,
-		Arch:        runtime.GOARCH,
-		GeneratedAt: time.Now().UTC(),
-		Config:      safeCfg,
-		Voter:       vstat,
-		GPS:         gstat,
-		LastError:   lastErr,
-		Snapshots:   e.hub.History(),
+		Version:             e.version,
+		OS:                  runtime.GOOS,
+		Arch:                runtime.GOARCH,
+		GeneratedAt:         time.Now().UTC(),
+		EffectiveDeemphasis: effDeemph,
+		LiveGainCapable:     liveGain,
+		Config:              safeCfg,
+		Voter:               vstat,
+		GPS:                 gstat,
+		Parrot:              pstat,
+		LastAudioCheck:      lastAC,
+		RFBaseline:          rfBase,
+		LiveCalib:           liveCal,
+		RecentAudit:         recentAudit,
+		LastError:           lastErr,
+		Snapshots:           e.hub.History(),
 	}
 	return json.MarshalIndent(bundle, "", "  ")
 }

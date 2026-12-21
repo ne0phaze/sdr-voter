@@ -14,6 +14,7 @@ type Snapshot struct {
 	Backend             string    `json:"backend"`
 	FrequencyHz         int64     `json:"frequency_hz"`
 	SampleRateHz        int       `json:"sample_rate_hz"`
+	ChannelBWHz         float64   `json:"channel_bw_hz,omitempty"`
 	CarrierPresent      bool      `json:"carrier_present"`
 	CarrierDBFS         float64   `json:"carrier_dbfs"`
 	NoiseFloorDB        float64   `json:"noise_floor_db"`

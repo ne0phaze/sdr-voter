@@ -22,7 +22,9 @@ audit.jsonl
 security_settings.json
 presets.json
 
-# Editor / OS junk
+# Editor / OS / Python junk
 .DS_Store
 *.swp
 *~
+__pycache__/
+*.pyc

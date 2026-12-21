@@ -94,8 +94,8 @@ func NewCTCSSDetector(expectedHz, toleranceHz, minSNRDB float64) *CTCSSDetector 
 	}
 
 	return &CTCSSDetector{
-		lpf1:        NewLowPassBiquad(275.0, inputRate, 0.7071),
-		lpf2:        NewLowPassBiquad(275.0, inputRate, 0.7071),
+		lpf1:        NewLowPassBiquad(260.0, inputRate, 0.7071),
+		lpf2:        NewLowPassBiquad(260.0, inputRate, 0.7071),
 		expectedHz:  expectedHz,
 		toleranceHz: toleranceHz,
 		minSNRDB:    minSNRDB,
@@ -197,7 +197,15 @@ func (d *CTCSSDetector) evaluate() {
 		}
 		snrDB := 10.0 * math.Log10(targetPower/bgAvg+1e-12)
 		normRatio := targetPower / (totalEnergy * float64(d.windowSize))
-		if snrDB >= d.minSNRDB && normRatio >= 0.04 {
+		// Apply 2 dB hold hysteresis when already locked on the configured PL tone so
+		// deep male voice fundamentals near 150-250 Hz never momentarily drop PL lock.
+		reqSNR := d.minSNRDB
+		reqNorm := 0.04
+		if d.last.Matched {
+			reqSNR = math.Max(3.5, d.minSNRDB-2.0)
+			reqNorm = 0.02
+		}
+		if snrDB >= reqSNR && normRatio >= reqNorm {
 			d.last = CTCSSResult{
 				DetectedHz: StandardCTCSSTones[d.targetIdx],
 				SNRDB:      snrDB,
@@ -260,7 +268,13 @@ func (d *CTCSSDetector) evaluate() {
 	// totalEnergy ~ N * 3/8 * (A^2/2) -> P / (totalEnergy * N) ~ 0.33 for a pure tone).
 	normRatio := bestPower / (totalEnergy * float64(d.windowSize))
 
-	valid := snrDB >= d.minSNRDB && normRatio >= 0.04
+	reqSNR := d.minSNRDB
+	reqNorm := 0.04
+	if d.last.Matched && d.expectedHz > 0 && math.Abs(StandardCTCSSTones[bestIdx]-d.expectedHz) <= d.toleranceHz {
+		reqSNR = math.Max(3.5, d.minSNRDB-2.0)
+		reqNorm = 0.02
+	}
+	valid := snrDB >= reqSNR && normRatio >= reqNorm
 	detected := 0.0
 	if valid {
 		detected = StandardCTCSSTones[bestIdx]

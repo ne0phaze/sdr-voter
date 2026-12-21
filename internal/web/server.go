@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -143,6 +144,7 @@ func NewServer(eng *engine.Engine, listenAddr string) *Server {
 	digestCtx, digestCancel := context.WithCancel(context.Background())
 	s.digestCancel = digestCancel
 	s.alerts.StartDigestLoop(digestCtx, s.buildDigestReport)
+	go s.watchdogSyncLoop(digestCtx)
 	mux := http.NewServeMux()
 	// Public read-only endpoints (signal stats + SDR waterfall + auth handshake)
 	mux.HandleFunc("/", s.handleIndex)
@@ -163,6 +165,9 @@ func NewServer(eng *engine.Engine, listenAddr string) *Server {
 	mux.HandleFunc("/api/events", s.requireAuth(s.handleEvents))
 	mux.HandleFunc("/api/audio.pcm", s.requireAuth(s.handleAudioPCM))
 	mux.HandleFunc("/api/audio/prompt", s.requireAuth(s.handleAudioPromptWAV))
+	mux.HandleFunc("/api/audio/prompt/play", s.requireAuth(s.handlePlayPromptOverVoter))
+	mux.HandleFunc("/api/parrot/voices", s.requireAuth(s.handleParrotVoices))
+	mux.HandleFunc("/api/parrot/config", s.requireAuth(s.handleParrotConfig))
 	mux.HandleFunc("/api/capture/start", s.requireAuth(s.handleCaptureStart))
 	mux.HandleFunc("/api/capture/stop", s.requireAuth(s.handleCaptureStop))
 	mux.HandleFunc("/api/capture/auto", s.requireAuth(s.handleCaptureAuto))
@@ -180,6 +185,10 @@ func NewServer(eng *engine.Engine, listenAddr string) *Server {
 	mux.HandleFunc("/api/gain", s.requireAuth(s.handleLiveGain))
 	mux.HandleFunc("/api/audio-gain", s.requireAuth(s.handleLiveAudioGain))
 	mux.HandleFunc("/api/voter-buffer", s.requireAuth(s.handleLiveVoterBuffer))
+	mux.HandleFunc("/api/voter/watchdog", s.requireAuth(s.handleVoterWatchdogStatus))
+	mux.HandleFunc("/api/voter/watchdog/switch", s.requireAuth(s.handleVoterWatchdogSwitch))
+	mux.HandleFunc("/api/voter/watchdog/config", s.requireAdmin(s.handleVoterWatchdogConfig))
+	mux.HandleFunc("/api/voter/watchdog/policy", s.requireAdmin(s.handleVoterWatchdogPolicy))
 	mux.HandleFunc("/api/sdr/devices", s.requireAuth(s.handleSDRDevices))
 	mux.HandleFunc("/api/gps/devices", s.requireAuth(s.handleGPSDevices))
 	mux.HandleFunc("/api/rf/calibrate", s.requireAuth(s.handleRFCalibrate))
@@ -199,6 +208,7 @@ func NewServer(eng *engine.Engine, listenAddr string) *Server {
 	mux.HandleFunc("/api/admin/email/test", s.requireAdmin(s.handleAdminEmailTest))
 	mux.HandleFunc("/api/admin/email/digest", s.requireAdmin(s.handleAdminEmailDigest))
 	mux.HandleFunc("/api/admin/webhook/test", s.requireAdmin(s.handleAdminWebhookTest))
+	mux.HandleFunc("/api/admin/parrot/install-engine", s.requireAdmin(s.handleParrotInstallEngine))
 
 	s.httpSrv = &http.Server{
 		Handler:           s.securityMiddleware(mux),
@@ -358,6 +368,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 // Never includes software version, OS/arch, config secrets, passwords, internal voter host/IPs, or control endpoints.
 type PublicVoterSummary struct {
 	Enabled         bool   `json:"enabled"`
+	Paused          bool   `json:"paused,omitempty"`
 	Authenticated   bool   `json:"authenticated"`
 	VotingMode      string `json:"voting_mode,omitempty"`
 	VotingGated     bool   `json:"voting_gated,omitempty"`
@@ -391,6 +402,7 @@ func (s *Server) buildPublicState() PublicState {
 		SquelchMode: cfg.Squelch.Mode,
 		Voter: PublicVoterSummary{
 			Enabled:         st.Voter.Enabled,
+			Paused:          st.Voter.Paused,
 			Authenticated:   st.Voter.Authenticated,
 			VotingMode:      st.Voter.VotingMode,
 			VotingGated:     st.Voter.VotingGated,
@@ -871,6 +883,7 @@ func (s *Server) safeClientConfig(cfg config.Config) config.Config {
 	cfg.Webhook.URL = ""
 	cfg.Webhook.AuthToken = ""
 	cfg.Webhook.UserKey = ""
+	cfg.Voter.WatchdogAPIKey = ""
 	return cfg
 }
 
@@ -899,9 +912,19 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 	cfg := oldCfg
 	if req.Config != nil {
 		cfg = *req.Config
-		// Preserve Admin SMTP Email & Webhook settings when starting receiver from Tab 2.
+		// Preserve Admin SMTP Email, Webhook, and Watchdog pairing secrets when starting from Tab 2.
 		cfg.Email = oldCfg.Email
 		cfg.Webhook = oldCfg.Webhook
+		if strings.TrimSpace(cfg.Voter.WatchdogURL) == "" && strings.TrimSpace(oldCfg.Voter.WatchdogURL) != "" {
+			cfg.Voter.WatchdogURL = oldCfg.Voter.WatchdogURL
+		}
+		if strings.TrimSpace(cfg.Voter.WatchdogAPIKey) == "" {
+			cfg.Voter.WatchdogAPIKey = oldCfg.Voter.WatchdogAPIKey
+		}
+		// Custom DSP channel filter bandwidth selection is only enabled when sample_rate_hz > 240000.
+		if cfg.SDR.SampleRateHz <= 240000 || cfg.DSP.ChannelBWHz <= 0 {
+			cfg.DSP.ChannelBWHz = config.Default().DSP.ChannelBWHz
+		}
 	}
 	if err := s.engine.Start(cfg); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -1114,7 +1137,11 @@ func (s *Server) handleCaptureIQ(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDiagnosticsJSON(w http.ResponseWriter, r *http.Request) {
-	data, err := s.engine.ExportDiagnosticJSON()
+	var recentAudit any
+	if s.sec != nil {
+		recentAudit = s.sec.AuditEvents(50)
+	}
+	data, err := s.engine.ExportDiagnosticJSONWithAudit(recentAudit)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1175,6 +1202,9 @@ func (s *Server) handleConfigImport(w http.ResponseWriter, r *http.Request) {
 	}
 	if parsed.Voter.HostPassword == "" && cur.Voter.HostPassword != "" && parsed.Voter.Host == cur.Voter.Host {
 		parsed.Voter.HostPassword = cur.Voter.HostPassword
+	}
+	if parsed.Voter.WatchdogAPIKey == "" && cur.Voter.WatchdogAPIKey != "" {
+		parsed.Voter.WatchdogAPIKey = cur.Voter.WatchdogAPIKey
 	}
 	if parsed.Email.Password == "" && cur.Email.Password != "" && parsed.Email.SMTPHost == cur.Email.SMTPHost {
 		parsed.Email.Password = cur.Email.Password
@@ -1316,8 +1346,316 @@ func (s *Server) handleLiveVoterBuffer(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "voter_buffer_changed", DiffConfigs(oldCfg, cfg))
 	writeJSON(w, http.StatusOK, stateResponse{
 		State:      s.engine.State(),
-		Config:     cfg,
+		Config:     s.safeClientConfig(cfg),
 		ConfigPath: s.saveCfgPath,
+	})
+}
+
+func validateWatchdogURL(raw string) (string, error) {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if u == "" {
+		return "", nil
+	}
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		return "", fmt.Errorf("watchdog_url must start with http:// or https://")
+	}
+	return u, nil
+}
+
+func (s *Server) callWatchdogAPI(ctx context.Context, baseURL, apiKey, method, path string, bodyObj any) (map[string]any, int, error) {
+	var bodyReader io.Reader
+	if bodyObj != nil {
+		raw, err := json.Marshal(bodyObj)
+		if err != nil {
+			return nil, 0, err
+		}
+		bodyReader = bytes.NewReader(raw)
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, method, strings.TrimRight(baseURL, "/")+path, bodyReader)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	if bodyObj != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	client := &http.Client{Timeout: 4 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, resp.StatusCode, fmt.Errorf("invalid watchdog response (HTTP %d)", resp.StatusCode)
+	}
+	if resp.StatusCode >= 400 {
+		msg, _ := out["error"].(string)
+		if msg == "" {
+			msg = fmt.Sprintf("watchdog returned HTTP %d", resp.StatusCode)
+		}
+		return out, resp.StatusCode, errors.New(msg)
+	}
+	return out, resp.StatusCode, nil
+}
+
+func (s *Server) handleVoterWatchdogStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	cfg := s.engine.Config()
+	baseURL := strings.TrimSpace(cfg.Voter.WatchdogURL)
+	apiKey := strings.TrimSpace(cfg.Voter.WatchdogAPIKey)
+	if baseURL == "" || apiKey == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured":   false,
+			"has_api_key":  apiKey != "",
+			"watchdog_url": baseURL,
+		})
+		return
+	}
+	status, _, err := s.callWatchdogAPI(r.Context(), baseURL, apiKey, http.MethodGet, "/api/watchdog/status", nil)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured":   true,
+			"has_api_key":  true,
+			"watchdog_url": baseURL,
+			"reachable":    false,
+			"error":        err.Error(),
+		})
+		return
+	}
+	s.applyWatchdogPauseState(status)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured":   true,
+		"has_api_key":  true,
+		"watchdog_url": baseURL,
+		"reachable":    true,
+		"status":       status,
+	})
+}
+
+func (s *Server) applyWatchdogPauseState(status map[string]any) {
+	if status == nil {
+		return
+	}
+	activeMode, _ := status["active_mode"].(string)
+	switch activeMode {
+	case "backup":
+		bkp, _ := status["backup_client"].(string)
+		ov, _ := status["override"].(string)
+		reason := "Hardware RTCM active"
+		if bkp != "" {
+			if ov == "manual_backup" {
+				reason = fmt.Sprintf("Hardware RTCM (%s) active — manual switch", bkp)
+			} else {
+				reason = fmt.Sprintf("Hardware RTCM (%s) active — failover", bkp)
+			}
+		}
+		s.engine.SetVoterPaused(true, reason)
+	case "primary":
+		s.engine.SetVoterPaused(false, "")
+	}
+}
+
+func (s *Server) watchdogSyncLoop(ctx context.Context) {
+	syncOnce := func() {
+		cfg := s.engine.Config()
+		baseURL := strings.TrimSpace(cfg.Voter.WatchdogURL)
+		apiKey := strings.TrimSpace(cfg.Voter.WatchdogAPIKey)
+		if baseURL == "" || apiKey == "" {
+			return
+		}
+		status, _, err := s.callWatchdogAPI(ctx, baseURL, apiKey, http.MethodGet, "/api/watchdog/status", nil)
+		if err != nil {
+			return
+		}
+		s.applyWatchdogPauseState(status)
+	}
+
+	syncOnce()
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			syncOnce()
+		}
+	}
+}
+
+func (s *Server) handleVoterWatchdogSwitch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Target string `json:"target"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("invalid json: %v", err)})
+		return
+	}
+	target := strings.ToLower(strings.TrimSpace(req.Target))
+	if target != "primary" && target != "backup" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "target must be 'primary' (SDR Voter) or 'backup' (Hardware RTCM)"})
+		return
+	}
+	cfg := s.engine.Config()
+	baseURL := strings.TrimSpace(cfg.Voter.WatchdogURL)
+	apiKey := strings.TrimSpace(cfg.Voter.WatchdogAPIKey)
+	if baseURL == "" || apiKey == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "watchdog pairing is not configured (set Watchdog URL and API key first)"})
+		return
+	}
+	actor, _, _ := s.currentActor(r)
+	if actor == "" {
+		actor = "operator"
+	}
+
+	// When switching to hardware RTCM (backup), pause voter auth immediately before reloading
+	// chan_voter so no rejected auth packets are sent while RTCM is active (revert on error).
+	prevSt := s.engine.State().Voter
+	if target == "backup" {
+		s.engine.SetVoterPaused(true, "Switching to hardware RTCM")
+	}
+
+	status, code, err := s.callWatchdogAPI(r.Context(), baseURL, apiKey, http.MethodPost, "/api/watchdog/switch", map[string]string{
+		"target": target,
+		"actor":  actor,
+	})
+	if err != nil {
+		if target == "backup" && !prevSt.Paused {
+			s.engine.SetVoterPaused(false, "")
+		}
+		httpCode := http.StatusBadGateway
+		if code == http.StatusUnauthorized || code == http.StatusForbidden {
+			httpCode = code
+		}
+		writeJSON(w, httpCode, map[string]string{"error": err.Error()})
+		return
+	}
+	s.applyWatchdogPauseState(status)
+	activeClient, _ := status["active_client"].(string)
+	s.audit(r, "voter_switch", fmt.Sprintf("Switched site voter receiver to %s (%s)", target, activeClient))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured":   true,
+		"has_api_key":  true,
+		"watchdog_url": baseURL,
+		"reachable":    true,
+		"status":       status,
+	})
+}
+
+func (s *Server) handleVoterWatchdogConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		WatchdogURL    string `json:"watchdog_url"`
+		WatchdogAPIKey string `json:"watchdog_api_key"`
+		ClearAPIKey    bool   `json:"clear_api_key"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("invalid json: %v", err)})
+		return
+	}
+	normURL, err := validateWatchdogURL(req.WatchdogURL)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	oldCfg := s.engine.Config()
+	cfg := oldCfg
+	cfg.Voter.WatchdogURL = normURL
+	if req.ClearAPIKey {
+		cfg.Voter.WatchdogAPIKey = ""
+	} else if k := strings.TrimSpace(req.WatchdogAPIKey); k != "" {
+		cfg.Voter.WatchdogAPIKey = k
+	}
+	s.engine.SetConfig(cfg)
+	if s.saveCfgPath != "" {
+		_ = config.SaveFile(s.saveCfgPath, cfg, true)
+	}
+	s.audit(r, "config_changed", fmt.Sprintf("Updated watchdog pairing (%s)", DiffConfigs(oldCfg, cfg)))
+
+	resp := map[string]any{
+		"configured":   cfg.Voter.WatchdogURL != "" && cfg.Voter.WatchdogAPIKey != "",
+		"has_api_key":  cfg.Voter.WatchdogAPIKey != "",
+		"watchdog_url": cfg.Voter.WatchdogURL,
+		"config":       s.safeClientConfig(cfg),
+	}
+	if cfg.Voter.WatchdogURL != "" && cfg.Voter.WatchdogAPIKey != "" {
+		st, _, cerr := s.callWatchdogAPI(r.Context(), cfg.Voter.WatchdogURL, cfg.Voter.WatchdogAPIKey, http.MethodGet, "/api/watchdog/status", nil)
+		if cerr != nil {
+			resp["reachable"] = false
+			resp["error"] = cerr.Error()
+		} else {
+			resp["reachable"] = true
+			resp["status"] = st
+			s.applyWatchdogPauseState(st)
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleVoterWatchdogPolicy(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		AutoFailback *bool `json:"auto_failback"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("invalid json: %v", err)})
+		return
+	}
+	if req.AutoFailback == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "auto_failback boolean is required"})
+		return
+	}
+	cfg := s.engine.Config()
+	baseURL := strings.TrimSpace(cfg.Voter.WatchdogURL)
+	apiKey := strings.TrimSpace(cfg.Voter.WatchdogAPIKey)
+	if baseURL == "" || apiKey == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "watchdog pairing is not configured (set Watchdog URL and API key first)"})
+		return
+	}
+	actor, _, _ := s.currentActor(r)
+	if actor == "" {
+		actor = "admin"
+	}
+	status, code, err := s.callWatchdogAPI(r.Context(), baseURL, apiKey, http.MethodPost, "/api/watchdog/config", map[string]any{
+		"auto_failback": *req.AutoFailback,
+		"actor":         actor,
+	})
+	if err != nil {
+		httpCode := http.StatusBadGateway
+		if code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusBadRequest {
+			httpCode = code
+		}
+		writeJSON(w, httpCode, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(r, "voter_watchdog_policy", fmt.Sprintf("Set watchdog auto_failback=%v", *req.AutoFailback))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured":   true,
+		"has_api_key":  true,
+		"watchdog_url": baseURL,
+		"reachable":    true,
+		"status":       status,
 	})
 }
 
@@ -1338,16 +1676,134 @@ func (s *Server) handleGPSDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, gps.DetectDevices())
 }
 
-func (s *Server) handleAudioPromptWAV(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleParrotVoices(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	level := strings.TrimSpace(r.URL.Query().Get("level"))
-	if level == "" {
-		level = audio.LevelNormal
+	writeJSON(w, http.StatusOK, audio.DiscoverVoiceCatalog())
+}
+
+func (s *Server) handleParrotConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
 	}
-	ulaw, err := audio.LevelPromptMulaw(level)
+	var pcfg config.ParrotConfig
+	if err := json.NewDecoder(r.Body).Decode(&pcfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid parrot config JSON: " + err.Error()})
+		return
+	}
+	newCfg, err := s.engine.UpdateParrotConfig(pcfg)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if s.saveCfgPath != "" {
+		_ = config.SaveFile(s.saveCfgPath, newCfg, true)
+	}
+	s.audit(r, "config_changed", fmt.Sprintf("Live-updated DTMF Audio Check (enabled=%t, code=%s, preset=%s, engine=%s, profile=%s)",
+		newCfg.Parrot.Enabled, newCfg.Parrot.DTMFCode, newCfg.Parrot.Preset, newCfg.Parrot.VoiceEngine, newCfg.Parrot.VoiceProfile))
+	writeJSON(w, http.StatusOK, stateResponse{
+		State:      s.engine.State(),
+		Config:     s.safeClientConfig(newCfg),
+		ConfigPath: s.saveCfgPath,
+	})
+}
+
+func (s *Server) handleParrotInstallEngine(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Engine string `json:"engine"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON request"})
+		return
+	}
+	res, err := audio.InstallVoiceEngine(r.Context(), req.Engine)
+	if err != nil {
+		s.audit(r, "tts_install_failed", fmt.Sprintf("Voice engine %q install failed: %v", req.Engine, err))
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error":      res.Message,
+			"manual_cmd": res.ManualCmd,
+			"catalog":    res.Catalog,
+		})
+		return
+	}
+	s.audit(r, "tts_installed", fmt.Sprintf("Installed/downloaded voice engine %q: %s", res.Engine, res.Message))
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAudioPromptWAV(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	pcfg := s.engine.Config().Parrot
+	req := audio.PromptSynthesisRequest{
+		Preset:        pcfg.Preset,
+		LevelKey:      audio.LevelNormal,
+		CustomPhrases: pcfg.CustomPhrasesMap(),
+		VoiceEngine:   pcfg.VoiceEngine,
+		VoiceProfile:  pcfg.VoiceProfile,
+		VoiceSpeed:    pcfg.VoiceSpeed,
+	}
+	if r.Method == http.MethodPost {
+		var body struct {
+			Level   string  `json:"level"`
+			Preset  string  `json:"preset"`
+			Engine  string  `json:"voice_engine"`
+			Profile string  `json:"voice_profile"`
+			Speed   float64 `json:"voice_speed"`
+			Text    string  `json:"text"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if strings.TrimSpace(body.Level) != "" {
+			req.LevelKey = strings.TrimSpace(body.Level)
+		}
+		if strings.TrimSpace(body.Preset) != "" {
+			req.Preset = strings.TrimSpace(body.Preset)
+		}
+		if strings.TrimSpace(body.Engine) != "" {
+			req.VoiceEngine = strings.TrimSpace(body.Engine)
+		}
+		if body.Profile != "" || strings.TrimSpace(body.Engine) != "" {
+			req.VoiceProfile = strings.TrimSpace(body.Profile)
+		}
+		if body.Speed > 0 {
+			req.VoiceSpeed = body.Speed
+		}
+		if strings.TrimSpace(body.Text) != "" {
+			req.Text = strings.TrimSpace(body.Text)
+		}
+	} else {
+		q := r.URL.Query()
+		if v := strings.TrimSpace(q.Get("level")); v != "" {
+			req.LevelKey = v
+		}
+		if v := strings.TrimSpace(q.Get("preset")); v != "" {
+			req.Preset = v
+		}
+		if v := strings.TrimSpace(q.Get("engine")); v != "" {
+			req.VoiceEngine = v
+		}
+		if q.Has("profile") {
+			req.VoiceProfile = strings.TrimSpace(q.Get("profile"))
+		}
+		if v := strings.TrimSpace(q.Get("speed")); v != "" {
+			if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+				req.VoiceSpeed = f
+			}
+		}
+		if v := strings.TrimSpace(q.Get("text")); v != "" {
+			req.Text = v
+		}
+	}
+
+	ulaw, _, err := audio.SynthesizePromptMulaw(r.Context(), req)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -1373,6 +1829,37 @@ func (s *Server) handleAudioPromptWAV(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "audio/wav")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(buf.Bytes())
+}
+
+func (s *Server) handlePlayPromptOverVoter(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Level   string  `json:"level"`
+		Preset  string  `json:"preset"`
+		Engine  string  `json:"voice_engine"`
+		Profile string  `json:"voice_profile"`
+		Speed   float64 `json:"voice_speed"`
+		Text    string  `json:"text"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	req := audio.PromptSynthesisRequest{
+		LevelKey:     strings.TrimSpace(body.Level),
+		Preset:       strings.TrimSpace(body.Preset),
+		VoiceEngine:  strings.TrimSpace(body.Engine),
+		VoiceProfile: strings.TrimSpace(body.Profile),
+		VoiceSpeed:   body.Speed,
+		Text:         strings.TrimSpace(body.Text),
+	}
+	spoken, err := s.engine.PlayTestPromptOverVoter(r.Context(), req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(r, "repeater_tx", fmt.Sprintf("Sent test voice prompt %q (%q) over AllStarLink voter", req.LevelKey, spoken))
+	writeJSON(w, http.StatusOK, s.engine.State())
 }
 
 func (s *Server) notifyAccountOp(r *http.Request, action, actor, targetUser, role string) {
@@ -1636,7 +2123,7 @@ func (s *Server) handleRFCalibrate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	oldCfg := s.engine.Config()
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	baseline, cfg, err := s.engine.CalibrateRFBaseline(ctx)
 	if err != nil {
@@ -1646,7 +2133,8 @@ func (s *Server) handleRFCalibrate(w http.ResponseWriter, r *http.Request) {
 	if s.saveCfgPath != "" {
 		_ = config.SaveFile(s.saveCfgPath, cfg, true)
 	}
-	s.audit(r, "gain_changed", fmt.Sprintf("Idle RF calibration (%s)", DiffConfigs(oldCfg, cfg)))
+	s.audit(r, "gain_changed", fmt.Sprintf("Idle RF Baseline: %.1f dB (WB %.1f dBFS, Ch %.1f dBFS, %d steps; %s)",
+		baseline.RecommendedGain, baseline.WidebandDBFS, baseline.ChannelDBFS, len(baseline.Steps), DiffConfigs(oldCfg, cfg)))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"baseline":    baseline,
 		"state":       s.engine.State(),
@@ -1661,7 +2149,7 @@ func (s *Server) handleRFCalibrateLive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	oldCfg := s.engine.Config()
-	ctx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	result, cfg, err := s.engine.CalibrateLiveSignal(ctx)
 	if err != nil {
@@ -1671,7 +2159,8 @@ func (s *Server) handleRFCalibrateLive(w http.ResponseWriter, r *http.Request) {
 	if s.saveCfgPath != "" {
 		_ = config.SaveFile(s.saveCfgPath, cfg, true)
 	}
-	s.audit(r, "gain_changed", fmt.Sprintf("Live signal calibration (%s)", DiffConfigs(oldCfg, cfg)))
+	s.audit(r, "gain_changed", fmt.Sprintf("Live Signal Test: RF %.1f dB, Audio %.2fx (Q %.1f dB, RMS %.1f dBFS, PL SNR %.1f dB, %d steps; %s)",
+		result.OptimalRFGainDB, result.RecommendedAudioGain, result.MeasuredQuietingDB, result.MeasuredAudioRMSDBFS, result.MeasuredCTCSSSNRDB, len(result.Steps), DiffConfigs(oldCfg, cfg)))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"live_calibration": result,
 		"state":            s.engine.State(),

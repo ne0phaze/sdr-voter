@@ -1,0 +1,16 @@
+[Unit]
+Description=sdr-voter Automatic Failover Watchdog for AllStarLink chan_voter
+After=network-online.target asterisk.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/sdr-voter-watchdog.env
+ExecStart=/usr/bin/python3 /usr/local/bin/sdr-voter-watchdog.py
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1164,6 +1164,7 @@ func DiffConfigs(oldCfg, newCfg config.Config) string {
 	add("dsp.audio_gain", fmt.Sprintf("%.2f", oldCfg.DSP.AudioGain), fmt.Sprintf("%.2f", newCfg.DSP.AudioGain))
 	add("dsp.audio_agc", oldCfg.DSP.AudioAGC, newCfg.DSP.AudioAGC)
 	add("dsp.target_dev_hz", fmt.Sprintf("%.0f", oldCfg.DSP.TargetDevHz), fmt.Sprintf("%.0f", newCfg.DSP.TargetDevHz))
+	add("dsp.channel_bw_hz", fmt.Sprintf("%.0f", oldCfg.DSP.ChannelBWHz), fmt.Sprintf("%.0f", newCfg.DSP.ChannelBWHz))
 	add("dsp.max_deviation_hz", fmt.Sprintf("%.0f", oldCfg.DSP.MaxDeviationHz), fmt.Sprintf("%.0f", newCfg.DSP.MaxDeviationHz))
 	add("squelch.mode", oldCfg.Squelch.Mode, newCfg.Squelch.Mode)
 	add("squelch.ctcss_hz", fmt.Sprintf("%.1f", oldCfg.Squelch.CTCSSHz), fmt.Sprintf("%.1f", newCfg.Squelch.CTCSSHz))
@@ -1189,6 +1190,10 @@ func DiffConfigs(oldCfg, newCfg config.Config) string {
 	add("voter.gps_lat", oldCfg.Voter.GPSLat, newCfg.Voter.GPSLat)
 	add("voter.gps_lon", oldCfg.Voter.GPSLon, newCfg.Voter.GPSLon)
 	add("voter.gps_elev", oldCfg.Voter.GPSElev, newCfg.Voter.GPSElev)
+	add("voter.watchdog_url", oldCfg.Voter.WatchdogURL, newCfg.Voter.WatchdogURL)
+	if oldCfg.Voter.WatchdogAPIKey != newCfg.Voter.WatchdogAPIKey {
+		diffs = append(diffs, "voter.watchdog_api_key: [updated]")
+	}
 	if oldCfg.Voter.ClientPassword != newCfg.Voter.ClientPassword {
 		diffs = append(diffs, "voter.client_password: [updated]")
 	}

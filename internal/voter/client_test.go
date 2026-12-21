@@ -528,6 +528,14 @@ func TestUDPClientRTCMTxBufferDelaysTalkspurt(t *testing.T) {
 				_, _ = srvConn.WriteToUDP(resp[:], peer)
 				continue
 			}
+			if ptype == PayloadAuthFlags && digest == expectedDigest {
+				var ack [authPacketSize]byte
+				copy(ack[8:17], hostChallenge)
+				binary.BigEndian.PutUint16(ack[22:24], PayloadAuthFlags)
+				ack[24] = FlagGeneralPurpose
+				_, _ = srvConn.WriteToUDP(ack[:], peer)
+				continue
+			}
 			if ptype == PayloadMulawRSSI && digest == expectedDigest {
 				rxTimes <- time.Now()
 			}
@@ -573,5 +581,283 @@ func TestUDPClientRTCMTxBufferDelaysTalkspurt(t *testing.T) {
 		}
 	case <-time.After(1 * time.Second):
 		t.Fatal("timed out waiting for buffered audio frame")
+	}
+}
+
+func TestUDPClientReauthenticatesOnSameChallengeZeroFlagsRechallenge(t *testing.T) {
+	srvAddr, err := net.ResolveUDPAddr("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	srvConn, err := net.ListenUDP("udp4", srvAddr)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer srvConn.Close()
+
+	const (
+		hostChallenge  = "842794092"
+		hostPassword   = "hostpw"
+		clientPassword = "clipw"
+	)
+	expectedDigest := ComputeDigest(hostChallenge, clientPassword)
+
+	reauthCount := 0
+	reauthOK := make(chan struct{}, 1)
+	droppedOnce := false
+
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			_ = srvConn.SetReadDeadline(time.Now().Add(4 * time.Second))
+			n, peer, err := srvConn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if n < HeaderSize {
+				continue
+			}
+			cliChall := cString(buf[8:18])
+			digest := binary.BigEndian.Uint32(buf[18:22])
+			ptype := binary.BigEndian.Uint16(buf[22:24])
+			hostDig := ComputeDigest(cliChall, hostPassword)
+
+			if ptype == PayloadAuthFlags && digest == 0 {
+				var resp [authPacketSize]byte
+				copy(resp[8:17], hostChallenge)
+				binary.BigEndian.PutUint32(resp[18:22], hostDig)
+				binary.BigEndian.PutUint16(resp[22:24], PayloadAuthFlags)
+				resp[24] = 0
+				_, _ = srvConn.WriteToUDP(resp[:], peer)
+				continue
+			}
+			if ptype == PayloadAuthFlags && digest == expectedDigest {
+				reauthCount++
+				var ack [authPacketSize]byte
+				copy(ack[8:17], hostChallenge)
+				binary.BigEndian.PutUint32(ack[18:22], hostDig)
+				binary.BigEndian.PutUint16(ack[22:24], PayloadAuthFlags)
+				ack[24] = FlagGeneralPurpose
+				_, _ = srvConn.WriteToUDP(ack[:], peer)
+				if reauthCount >= 2 {
+					select {
+					case reauthOK <- struct{}{}:
+					default:
+					}
+					return
+				}
+				continue
+			}
+			// Simulate chan_voter dropping client on timeout/reload and replying to a keepalive
+			// with Payload Type 0, flags=0 using the SAME hostChallenge.
+			if ptype == PayloadGPSInfo && digest == expectedDigest && !droppedOnce {
+				droppedOnce = true
+				var rechall [authPacketSize]byte
+				copy(rechall[8:17], hostChallenge)
+				binary.BigEndian.PutUint32(rechall[18:22], hostDig)
+				binary.BigEndian.PutUint16(rechall[22:24], PayloadAuthFlags)
+				rechall[24] = 0
+				_, _ = srvConn.WriteToUDP(rechall[:], peer)
+			}
+		}
+	}()
+
+	cfg := config.VoterConfig{
+		Enabled:        true,
+		Host:           "127.0.0.1",
+		Port:           srvConn.LocalAddr().(*net.UDPAddr).Port,
+		ClientPassword: clientPassword,
+		HostPassword:   hostPassword,
+		GeneralPurpose: true,
+	}
+	client, err := NewUDPClient(cfg, timing.NewGeneralPurposeClock())
+	if err != nil {
+		t.Fatalf("NewUDPClient: %v", err)
+	}
+	defer client.Close()
+
+	select {
+	case <-reauthOK:
+	case <-time.After(3 * time.Second):
+		t.Fatal("client failed to re-authenticate after host sent flags=0 re-challenge with same hostChallenge")
+	}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) && !client.Status().Authenticated {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !client.Status().Authenticated {
+		t.Fatalf("expected client authenticated after re-challenge recovery, got %+v", client.Status())
+	}
+}
+
+func TestUDPClientDoesNotReportAuthenticatedWhenHostRejectsWithZeroFlags(t *testing.T) {
+	srvAddr, err := net.ResolveUDPAddr("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	srvConn, err := net.ListenUDP("udp4", srvAddr)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer srvConn.Close()
+
+	const (
+		hostChallenge = "842794092"
+		hostPassword  = "hostpw"
+	)
+
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			_ = srvConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			n, peer, err := srvConn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if n < HeaderSize {
+				continue
+			}
+			cliChall := cString(buf[8:18])
+			hostDig := ComputeDigest(cliChall, hostPassword)
+			// Simulate client disabled in voter.conf: host always replies Type 0, flags=0.
+			var resp [authPacketSize]byte
+			copy(resp[8:17], hostChallenge)
+			binary.BigEndian.PutUint32(resp[18:22], hostDig)
+			binary.BigEndian.PutUint16(resp[22:24], PayloadAuthFlags)
+			resp[24] = 0
+			_, _ = srvConn.WriteToUDP(resp[:], peer)
+		}
+	}()
+
+	cfg := config.VoterConfig{
+		Enabled:        true,
+		Host:           "127.0.0.1",
+		Port:           srvConn.LocalAddr().(*net.UDPAddr).Port,
+		ClientPassword: "disabled-client-pass",
+		HostPassword:   hostPassword,
+		GeneralPurpose: true,
+	}
+	client, err := NewUDPClient(cfg, timing.NewGeneralPurposeClock())
+	if err != nil {
+		t.Fatalf("NewUDPClient: %v", err)
+	}
+	defer client.Close()
+
+	time.Sleep(1200 * time.Millisecond)
+	st := client.Status()
+	if st.Authenticated {
+		t.Fatalf("client falsely reported Authenticated=true while host only sent flags=0 challenges: %+v", st)
+	}
+}
+
+func TestUDPClientPauseStopsAuthAndResumeReauthenticates(t *testing.T) {
+	srvAddr, err := net.ResolveUDPAddr("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	srvConn, err := net.ListenUDP("udp4", srvAddr)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer srvConn.Close()
+
+	const (
+		hostChallenge  = "424242424"
+		hostPassword   = "hostpw"
+		clientPassword = "clipw"
+	)
+	expectedDigest := ComputeDigest(hostChallenge, clientPassword)
+
+	pktCh := make(chan uint16, 32)
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			_ = srvConn.SetReadDeadline(time.Now().Add(4 * time.Second))
+			n, peer, err := srvConn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if n < HeaderSize {
+				continue
+			}
+			cliChall := cString(buf[8:18])
+			digest := binary.BigEndian.Uint32(buf[18:22])
+			ptype := binary.BigEndian.Uint16(buf[22:24])
+			hostDig := ComputeDigest(cliChall, hostPassword)
+
+			select {
+			case pktCh <- ptype:
+			default:
+			}
+
+			if ptype == PayloadAuthFlags && digest == 0 {
+				var resp [authPacketSize]byte
+				copy(resp[8:17], hostChallenge)
+				binary.BigEndian.PutUint32(resp[18:22], hostDig)
+				binary.BigEndian.PutUint16(resp[22:24], PayloadAuthFlags)
+				resp[24] = 0
+				_, _ = srvConn.WriteToUDP(resp[:], peer)
+			} else if ptype == PayloadAuthFlags && digest == expectedDigest {
+				var ack [authPacketSize]byte
+				copy(ack[8:17], hostChallenge)
+				binary.BigEndian.PutUint32(ack[18:22], hostDig)
+				binary.BigEndian.PutUint16(ack[22:24], PayloadAuthFlags)
+				ack[24] = FlagGeneralPurpose
+				_, _ = srvConn.WriteToUDP(ack[:], peer)
+			}
+		}
+	}()
+
+	cfg := config.VoterConfig{
+		Enabled:        true,
+		Host:           "127.0.0.1",
+		Port:           srvConn.LocalAddr().(*net.UDPAddr).Port,
+		ClientPassword: clientPassword,
+		HostPassword:   hostPassword,
+		GeneralPurpose: true,
+	}
+	client, err := NewUDPClient(cfg, timing.NewGeneralPurposeClock())
+	if err != nil {
+		t.Fatalf("NewUDPClient: %v", err)
+	}
+	defer client.Close()
+
+	// Wait until initially authenticated.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !client.Status().Authenticated {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !client.Status().Authenticated {
+		t.Fatal("expected initial authentication")
+	}
+
+	// Pause voter auth (simulating switch to hardware RTCM).
+	client.SetPaused(true, "Hardware RTCM active")
+	st := client.Status()
+	if !st.Paused || st.Authenticated || st.PauseReason != "Hardware RTCM active" {
+		t.Fatalf("expected paused & unauthenticated status, got %+v", st)
+	}
+
+	// Drain any packets sent before pause took effect, then verify ZERO packets arrive for 1.5s.
+	time.Sleep(100 * time.Millisecond)
+	for len(pktCh) > 0 {
+		<-pktCh
+	}
+	select {
+	case pt := <-pktCh:
+		t.Fatalf("expected zero UDP packets while voter is paused, received payload type %d", pt)
+	case <-time.After(1500 * time.Millisecond):
+	}
+
+	// Resume voter auth (simulating switch back to SDR Voter) and verify re-authentication.
+	client.SetPaused(false, "")
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !client.Status().Authenticated {
+		time.Sleep(15 * time.Millisecond)
+	}
+	st = client.Status()
+	if st.Paused || !st.Authenticated {
+		t.Fatalf("expected resumed & authenticated status, got %+v", st)
 	}
 }

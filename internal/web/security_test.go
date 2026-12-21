@@ -282,3 +282,14 @@ func TestClientIPExtractsCloudflareAndProxyHeadersSafely(t *testing.T) {
 		t.Fatalf("expected untrusted peer to ignore spoofed headers and return 203.0.113.99, got %q", got)
 	}
 }
+
+func TestDiffConfigsIncludesChannelBWHz(t *testing.T) {
+	oldCfg := config.Default()
+	newCfg := oldCfg
+	newCfg.SDR.SampleRateHz = 960000
+	newCfg.DSP.ChannelBWHz = 15000
+	diff := web.DiffConfigs(oldCfg, newCfg)
+	if !strings.Contains(diff, "dsp.channel_bw_hz: 12500 -> 15000") {
+		t.Fatalf("expected diff to include dsp.channel_bw_hz change, got %q", diff)
+	}
+}

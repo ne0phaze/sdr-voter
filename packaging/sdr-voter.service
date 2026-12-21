@@ -1,7 +1,7 @@
 [Unit]
 Description=sdr-voter Software-Defined AllStarLink (chan_voter) Receiver
-After=network-online.target
-Wants=network-online.target
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
 
 [Service]
 Type=simple

@@ -220,10 +220,34 @@ func (dg *DigitalGate) Analyze(iq48k []complex64, disc48k []float32, carrierPres
 		}
 	}
 
-	// Extra protection for genuine analog stations carrying a strong, locked CTCSS tone:
-	// require higher confidence for non-TDMA FSK classification.
+	// Extra protection for genuine analog stations carrying a locked CTCSS tone:
+	// - DMR/digital signals cannot produce a clean >=14 dB SNR CTCSS tone alongside >=12 dB FM quieting.
+	// - Weak/moderate analog FM voice (6-12 dB quieting) has white hiss in 1.4-4.2 kHz that can mimic
+	//   broadband 4FSK slew/spectrum; never false-gate non-TDMA signals carrying a matched PL tone (>=8 dB SNR).
+	plProtected := dg.ctcssMode && ctcss.Matched &&
+		((ctcss.SNRDB >= 14.0 && quietingDB >= 12.0) ||
+			(frameMode != "DMR-TDMA" && ctcss.SNRDB >= 8.0 && quietingDB >= 6.0))
+	if plProtected {
+		if dg.hitStreak > 0 {
+			dg.hitStreak--
+		}
+		if dg.holdLeft > 0 {
+			dg.holdLeft--
+			if dg.holdLeft == 0 {
+				dg.lastMode = ""
+				dg.lastConf = 0
+			}
+		}
+		return DigitalGateResult{
+			Kurtosis:   math.Round(kurtosis*100) / 100,
+			SymRatio:   math.Round(symRatio*100) / 100,
+			SlewRatio:  math.Round(slewRatio*100) / 100,
+			TDMADropDB: math.Round(tdmaDropDB*10) / 10,
+		}
+	}
+
 	thresh := dg.scoreThresh
-	if dg.ctcssMode && ctcss.Matched && ctcss.SNRDB >= 12.0 && frameMode != "DMR-TDMA" {
+	if dg.ctcssMode && ctcss.Matched && ctcss.SNRDB >= 10.0 && frameMode != "DMR-TDMA" {
 		thresh += 0.12
 	}
 
@@ -263,7 +287,7 @@ func (dg *DigitalGate) Analyze(iq48k []complex64, disc48k []float32, carrierPres
 // evalTDMA evaluates the 120 ms rolling 2.5 ms envelope buffer for DMR TDMA burst pulsing
 // (27.5 ms ON / 32.5 ms OFF repeating every 60 ms = ~45% duty cycle, >11 dB ON/OFF step, 2-6 transitions).
 func (dg *DigitalGate) evalTDMA() (score float64, dropDB float64) {
-	if dg.envCount < 24 { // Need at least 60 ms (1 full TDMA frame)
+	if dg.envCount < 40 { // Need ~100-120 ms (at least 1.5-2 full 60 ms TDMA frames) to avoid key-up/unkey false hits
 		return 0, 0
 	}
 	n := dg.envCount
@@ -305,8 +329,9 @@ func (dg *DigitalGate) evalTDMA() (score float64, dropDB float64) {
 		}
 	}
 	duty := float64(onCount) / float64(n)
-	// Single-slot DMR TDMA has ~45% duty (27.5/60 ms) and 2-6 clean edges over 60-120 ms.
-	if duty >= 0.22 && duty <= 0.78 && transitions >= 2 && transitions <= 8 {
+	// Single-slot DMR TDMA repeats every 60 ms (~45% duty, >= 3 clean ON/OFF edges over 100-120 ms);
+	// requiring >= 3 transitions rejects single analog key-up/unkey or RF gain-step edges.
+	if duty >= 0.22 && duty <= 0.78 && transitions >= 3 && transitions <= 8 {
 		dropComp := clamp01((dropDB - 10.0) / 10.0)
 		dutyComp := 1.0 - math.Min(1.0, math.Abs(duty-0.46)/0.35)
 		return 0.60*dropComp + 0.40*dutyComp, dropDB

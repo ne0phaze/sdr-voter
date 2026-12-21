@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"log"
 	"net"
 	"strings"
 	"sync"
@@ -21,8 +22,9 @@ const (
 	authPacketSize      = HeaderSize + 1
 	mulawPacketSize     = HeaderSize + 1 + MulawFrameBytes // 24 + 1 + 160 = 185 bytes
 	gpsPacketSize       = HeaderSize + GPSPayloadBytes     // 24 + 26 = 50 bytes
-	keepaliveInterval   = 1500 * time.Millisecond
+	keepaliveInterval   = 1000 * time.Millisecond
 	authRetryInterval   = 1 * time.Second
+	authAckMinInterval  = 500 * time.Millisecond
 	peerTimeout         = 10 * time.Second
 	altFailoverInterval = 15 * time.Second
 	dnsRefreshInterval  = 60 * time.Second
@@ -35,6 +37,8 @@ const (
 // Status describes live chan_voter UDP client telemetry for CLI/Web UI/diagnostics.
 type Status struct {
 	Enabled         bool      `json:"enabled"`
+	Paused          bool      `json:"paused,omitempty"`
+	PauseReason     string    `json:"pause_reason,omitempty"`
 	VotingMode      string    `json:"voting_mode,omitempty"` // "general_purpose" or "gps_voting"
 	VotingGated     bool      `json:"voting_gated,omitempty"`
 	RemoteAddr      string    `json:"remote_addr"`
@@ -101,6 +105,10 @@ type UDPClient struct {
 	lastTX          time.Time
 	lastKeepalive   time.Time
 	lastPingReply   time.Time
+	lastAuthAckSent time.Time
+	authRejectCount int
+	paused          bool
+	pauseReason     string
 	lastErr         string
 	onHostFlags     func(connected bool, flags uint8)
 
@@ -140,6 +148,10 @@ func generateChallenge(hostPassword string) string {
 }
 
 func NewUDPClient(cfg config.VoterConfig, clock timing.Provider) (*UDPClient, error) {
+	return NewUDPClientWithPause(cfg, clock, false, "")
+}
+
+func NewUDPClientWithPause(cfg config.VoterConfig, clock timing.Provider, paused bool, pauseReason string) (*UDPClient, error) {
 	if strings.TrimSpace(cfg.Host) == "" {
 		return nil, errors.New("voter.host is required when voter is enabled")
 	}
@@ -208,6 +220,8 @@ func NewUDPClient(cfg config.VoterConfig, clock timing.Provider) (*UDPClient, er
 		targetAddr:      raddr,
 		clientChallenge: ch,
 		expectedHostDig: ComputeDigest(ch, cfg.HostPassword),
+		paused:          paused,
+		pauseReason:     strings.TrimSpace(pauseReason),
 		txCh:            make(chan Frame, txQueueCapacity),
 		stopCh:          make(chan struct{}),
 	}
@@ -221,9 +235,111 @@ func NewUDPClient(cfg config.VoterConfig, clock timing.Provider) (*UDPClient, er
 	go c.keepaliveLoop()
 	go c.txLoop()
 
-	// Kick off initial CHAP authentication immediately.
-	_ = c.sendAuthPacket(0)
+	if paused {
+		log.Printf("voter %s: started in standby/paused mode (%s)", addrStr, c.pauseReason)
+	} else {
+		// Kick off initial CHAP authentication immediately.
+		_ = c.sendAuthPacket(0)
+	}
 	return c, nil
+}
+
+// IsPaused reports whether voter authentication and UDP streaming are currently paused.
+func (c *UDPClient) IsPaused() bool {
+	c.mu.RLock()
+	p := c.paused
+	c.mu.RUnlock()
+	return p
+}
+
+// SetPaused pauses or resumes CHAP authentication, keepalives, and audio TX without closing
+// the receiver pipeline (used when switching between SDR Voter and backup Hardware RTCM).
+func (c *UDPClient) SetPaused(paused bool, reason string) {
+	reason = strings.TrimSpace(reason)
+
+	c.mu.RLock()
+	wasAuth := c.authenticated
+	wasPaused := c.paused
+	c.mu.RUnlock()
+
+	if paused && !wasPaused && wasAuth {
+		// Drop COR cleanly on chan_voter before pausing UDP transmission.
+		var quiet Frame
+		quiet.Timestamp = c.clock.NextFrameTimestamp()
+		quiet.RSSI = 0
+		for i := range quiet.Mulaw {
+			quiet.Mulaw[i] = 0xFF
+		}
+		_ = c.writeAudioFrame(quiet)
+	}
+
+	var flagCB func(bool, uint8)
+	var remoteAddr string
+	var needResumeAuth bool
+
+	c.mu.Lock()
+	remoteAddr = c.remoteAddr
+	if paused {
+		changed := !c.paused
+		wasAuthNow := c.authenticated
+		c.paused = true
+		c.pauseReason = reason
+		c.authenticated = false
+		c.hostVerified = false
+		c.hostChallenge = ""
+		c.hostFlags = 0
+		c.clientDigest = 0
+		c.lastKeepalive = time.Time{}
+		c.lastAuthAckSent = time.Time{}
+		c.authRejectCount = 0
+		c.lastErr = ""
+		if wasAuthNow && c.onHostFlags != nil {
+			flagCB = c.onHostFlags
+		}
+		c.mu.Unlock()
+
+		// Drain any queued outbound audio frames while entering standby.
+		for {
+			select {
+			case <-c.txCh:
+			default:
+				goto drained
+			}
+		}
+	drained:
+		c.clock.Reset()
+		if flagCB != nil {
+			flagCB(false, 0)
+		}
+		if changed {
+			log.Printf("voter %s: authentication & TX paused (%s)", remoteAddr, reason)
+		}
+		return
+	}
+
+	if c.paused {
+		c.paused = false
+		c.pauseReason = ""
+		c.authenticated = false
+		c.hostVerified = false
+		c.hostChallenge = ""
+		c.hostFlags = 0
+		c.clientDigest = 0
+		c.lastKeepalive = time.Time{}
+		c.lastAuthAckSent = time.Time{}
+		c.authRejectCount = 0
+		c.lastErr = ""
+		c.clientChallenge = generateChallenge(c.cfg.HostPassword)
+		c.expectedHostDig = ComputeDigest(c.clientChallenge, c.cfg.HostPassword)
+		needResumeAuth = !c.closed
+	}
+	c.mu.Unlock()
+
+	if needResumeAuth {
+		c.clock.Reset()
+		log.Printf("voter %s: resumed; initiating CHAP authentication", remoteAddr)
+		_ = c.sendAuthPacket(0)
+	}
 }
 
 // SetTxBufferSamples updates the RTCM-style outbound audio buffer / delay in 8 kHz samples
@@ -329,7 +445,7 @@ func (c *UDPClient) sendAuthPacket(digest uint32) error {
 		}
 	} else {
 		c.packetsSent++
-		c.lastTX = time.Now().UTC()
+		c.lastTX = time.Now()
 	}
 	c.mu.Unlock()
 	return err
@@ -384,7 +500,7 @@ func (c *UDPClient) sendKeepalivePacket(digest uint32) error {
 			c.lastErr = err.Error()
 		}
 	} else {
-		nowTX := time.Now().UTC()
+		nowTX := time.Now()
 		c.packetsSent++
 		c.keepalivesSent++
 		c.lastTX = nowTX
@@ -419,7 +535,7 @@ func (c *UDPClient) sendPingReply(pingPayload []byte, digest uint32) error {
 			c.lastErr = err.Error()
 		}
 	} else {
-		nowTX := time.Now().UTC()
+		nowTX := time.Now()
 		c.packetsSent++
 		c.pingsResponded++
 		c.lastTX = nowTX
@@ -436,9 +552,10 @@ func (c *UDPClient) SendAudioFrame(frame Frame) error {
 	auth := c.authenticated
 	digest := c.clientDigest
 	closed := c.closed
+	paused := c.paused
 	c.mu.RUnlock()
 
-	if !auth || digest == 0 || closed {
+	if !auth || digest == 0 || closed || paused {
 		return nil
 	}
 	if frame.Timestamp.Secs == 0 {
@@ -475,9 +592,10 @@ func (c *UDPClient) writeAudioFrame(frame Frame) error {
 	auth := c.authenticated
 	digest := c.clientDigest
 	ch := c.clientChallenge
+	paused := c.paused
 	c.mu.RUnlock()
 
-	if !auth || digest == 0 {
+	if !auth || digest == 0 || paused {
 		return nil
 	}
 
@@ -500,7 +618,7 @@ func (c *UDPClient) writeAudioFrame(frame Frame) error {
 	} else {
 		c.packetsSent++
 		c.audioFramesSent++
-		c.lastTX = time.Now().UTC()
+		c.lastTX = time.Now()
 	}
 	c.mu.Unlock()
 	return err
@@ -592,7 +710,11 @@ func (c *UDPClient) rxLoop() {
 
 		c.mu.RLock()
 		target := c.targetAddr
+		paused := c.paused
 		c.mu.RUnlock()
+		if paused {
+			continue
+		}
 		if target != nil && peer != nil {
 			if !peer.IP.Equal(target.IP) || peer.Port != target.Port {
 				continue
@@ -607,7 +729,7 @@ func (c *UDPClient) rxLoop() {
 			hostFlags = buf[24]
 		}
 
-		now := time.Now().UTC()
+		now := time.Now()
 		var needAuthAck bool
 		var needReauth bool
 		var computedDigest uint32
@@ -617,20 +739,23 @@ func (c *UDPClient) rxLoop() {
 		var flagCBAuth bool
 		var flagCBFlags uint8
 		var resetClock bool
+		var logMsg string
 
 		c.mu.Lock()
 		c.packetsReceived++
-		c.lastRX = now
 
 		prevAuth := c.authenticated
 		prevFlags := c.hostFlags
+		challengeChanged := hostChallenge != "" && c.hostChallenge != "" && hostChallenge != c.hostChallenge
 
 		// Detect mid-stream host restart / challenge rotation on any packet type.
-		if hostChallenge != "" && c.hostChallenge != "" && hostChallenge != c.hostChallenge {
+		if challengeChanged {
 			c.authenticated = false
 			c.hostVerified = false
 			c.hostChallenge = hostChallenge
 			c.clientDigest = ComputeDigest(hostChallenge, c.cfg.ClientPassword)
+			c.lastKeepalive = time.Time{}
+			c.authRejectCount = 0
 			resetClock = true
 			if payloadType != PayloadAuthFlags {
 				needReauth = true
@@ -644,45 +769,94 @@ func (c *UDPClient) rxLoop() {
 				verified = (hostDigest == c.expectedHostDig)
 			}
 			c.hostVerified = verified
-			c.hostFlags = hostFlags
 
 			if !verified {
 				c.authenticated = false
+				c.hostFlags = 0
 				c.lastErr = "host password digest mismatch"
+				c.lastKeepalive = time.Time{}
 				resetClock = true
 			} else {
-				// Note: AllStarLink chan_voter always sets authpacket.flags = 0 on its initial
-				// challenge packet (before it has received the client's digest to identify the
-				// client in voter.conf), and only sends populated host flags (including FLAG_MIX
-				// / FlagGeneralPurpose and audio options) in the follow-up auth-ack packet after
-				// receiving our authenticated Payload Type 0 response. Do not reject flags == 0.
 				c.hostChallenge = hostChallenge
 				c.clientDigest = ComputeDigest(hostChallenge, c.cfg.ClientPassword)
-				if !c.authenticated {
-					needAuthAck = true
-					resetClock = true
-				}
-				c.authenticated = true
 				computedDigest = c.clientDigest
-				if hostFlags&FlagADPCM != 0 {
-					c.lastErr = "host requested deprecated ADPCM; configure ulaw in voter.conf"
+
+				if hostFlags == 0 {
+					// AllStarLink chan_voter sends Payload Type 0 with flags == 0 for both the
+					// initial unauthenticated challenge AND whenever a client is dropped/rejected
+					// (e.g., timeout, reload, or disabled in voter.conf). Never treat flags == 0
+					// as authenticated; drop any stale authenticated state and reply with our digest.
+					c.authenticated = false
+					c.hostFlags = 0
+					c.lastKeepalive = time.Time{}
+					resetClock = true
+					if prevAuth {
+						logMsg = fmt.Sprintf("voter %s: host sent re-challenge (flags=0); re-authenticating", c.remoteAddr)
+					}
+					if challengeChanged || prevAuth || c.lastAuthAckSent.IsZero() || now.Sub(c.lastAuthAckSent) >= authAckMinInterval {
+						needAuthAck = true
+						c.lastAuthAckSent = now
+						c.authRejectCount++
+						if c.authRejectCount >= 3 {
+							c.lastErr = "host did not accept client auth (verify client enabled & password in voter.conf)"
+						} else if prevAuth {
+							c.lastErr = "host requested re-authentication"
+						}
+					}
 				} else {
-					c.lastErr = ""
+					// Host acknowledged our client digest and returned active option flags.
+					c.hostFlags = hostFlags
+					c.lastRX = now
+					c.authRejectCount = 0
+					if !c.authenticated || challengeChanged {
+						needAuthAck = true
+						c.lastAuthAckSent = now
+						c.lastKeepalive = time.Time{}
+						resetClock = true
+					}
+					c.authenticated = true
+					if !prevAuth {
+						logMsg = fmt.Sprintf("voter %s: authenticated (host_flags=0x%02x)", c.remoteAddr, hostFlags)
+					}
+					if hostFlags&FlagADPCM != 0 {
+						c.lastErr = "host requested deprecated ADPCM; configure ulaw in voter.conf"
+					} else {
+						c.lastErr = ""
+					}
 				}
 			}
-		} else if c.authenticated {
-			// Verify host digest on non-auth packets when HostPassword is configured.
-			if c.cfg.HostPassword != "" && hostDigest != c.expectedHostDig {
-				c.authenticated = false
-				c.hostVerified = false
-				c.lastErr = "host digest mismatch on data packet"
-				resetClock = true
-				needReauth = true
-				computedDigest = 0
-			} else {
+		} else {
+			// Non-auth packet (Payload Type 1/2/5/etc.): verify host digest when configured.
+			verified := true
+			if c.cfg.HostPassword != "" {
+				verified = (hostDigest == c.expectedHostDig)
+			}
+			if !verified {
+				if c.authenticated {
+					c.authenticated = false
+					c.hostVerified = false
+					c.lastKeepalive = time.Time{}
+					c.lastErr = "host digest mismatch on data packet"
+					resetClock = true
+					needReauth = true
+					computedDigest = 0
+					logMsg = fmt.Sprintf("voter %s: host digest mismatch on data packet; re-authenticating", c.remoteAddr)
+				}
+			} else if c.clientDigest != 0 {
+				// Receiving a valid data/keepalive/ping packet after digest exchange confirms
+				// authentication (even on GPS-mode hosts whose option flags are all 0).
+				c.lastRX = now
+				c.hostVerified = true
+				c.authRejectCount = 0
+				if !c.authenticated {
+					c.authenticated = true
+					c.lastKeepalive = time.Time{}
+					c.lastErr = ""
+					logMsg = fmt.Sprintf("voter %s: authenticated via host data packet (type=%d)", c.remoteAddr, payloadType)
+				}
 				switch payloadType {
 				case PayloadPing:
-					if n <= HeaderSize+MaxPingPayload && now.Sub(c.lastPingReply) >= minPingInterval {
+					if n <= HeaderSize+MaxPingPayload && (c.lastPingReply.IsZero() || now.Sub(c.lastPingReply) >= minPingInterval) {
 						pingPayload = make([]byte, n-HeaderSize)
 						copy(pingPayload, buf[HeaderSize:n])
 						pingDigest = c.clientDigest
@@ -700,6 +874,9 @@ func (c *UDPClient) rxLoop() {
 		}
 		c.mu.Unlock()
 
+		if logMsg != "" {
+			log.Print(logMsg)
+		}
 		if resetClock {
 			c.clock.Reset()
 		}
@@ -800,6 +977,12 @@ func (c *UDPClient) keepaliveLoop() {
 			var timedOut bool
 
 			c.mu.Lock()
+			if c.paused {
+				c.mu.Unlock()
+				disconnectedSince = now
+				lastRetry = time.Time{}
+				continue
+			}
 			auth := c.authenticated
 			digest := c.clientDigest
 			lastRX := c.lastRX
@@ -812,14 +995,19 @@ func (c *UDPClient) keepaliveLoop() {
 				auth = false
 				digest = 0
 				c.clientDigest = 0
+				c.lastKeepalive = time.Time{}
+				c.authRejectCount = 0
 				c.clientChallenge = generateChallenge(c.cfg.HostPassword)
 				c.expectedHostDig = ComputeDigest(c.clientChallenge, c.cfg.HostPassword)
+				c.lastErr = "peer timeout; re-authenticating"
 				timedOut = true
 				flagCB = c.onHostFlags
 			}
+			remoteAddr := c.remoteAddr
 			c.mu.Unlock()
 
 			if timedOut {
+				log.Printf("voter %s: peer timeout (>%v without RX); dropping session and re-authenticating", remoteAddr, peerTimeout)
 				c.clock.Reset()
 				disconnectedSince = now
 				if flagCB != nil {
@@ -870,6 +1058,8 @@ func (c *UDPClient) Status() Status {
 	}
 	st := Status{
 		Enabled:         true,
+		Paused:          c.paused,
+		PauseReason:     c.pauseReason,
 		VotingMode:      vMode,
 		VotingGated:     votingGated,
 		RemoteAddr:      c.remoteAddr,
@@ -887,8 +1077,8 @@ func (c *UDPClient) Status() Status {
 		KeepalivesSent:  c.keepalivesSent,
 		PingsResponded:  c.pingsResponded,
 		PacketsReceived: c.packetsReceived,
-		LastRX:          c.lastRX,
-		LastTX:          c.lastTX,
+		LastRX:          toUTCIfNonZero(c.lastRX),
+		LastTX:          toUTCIfNonZero(c.lastTX),
 		LastError:       c.lastErr,
 	}
 	c.mu.RUnlock()
@@ -921,6 +1111,13 @@ func copyNullTerm(dst []byte, s string) {
 		s = s[:len(dst)-1]
 	}
 	copy(dst, s)
+}
+
+func toUTCIfNonZero(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	return t.UTC()
 }
 
 func cString(b []byte) string {

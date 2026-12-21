@@ -22,11 +22,19 @@ type AudioCheckGrade struct {
 // GradeAudioLevel evaluates recorded 8 kHz PCM16 speech audio and classifies it into one of
 // the 6 AllStarLink-calibrated voice prompt tiers while ignoring silence and DTMF tones.
 func GradeAudioLevel(pcm []int16) AudioCheckGrade {
+	return GradeAudioLevelWithOptions(pcm, false)
+}
+
+// GradeAudioLevelWithOptions evaluates recorded 8 kHz PCM16 speech audio with flat-discriminator
+// DTMF compensation (set flatInput=true when dsp.deemphasis is disabled so FM pre-emphasis twist
+// never hides DTMF tones from exclusion).
+func GradeAudioLevelWithOptions(pcm []int16, flatInput bool) AudioCheckGrade {
 	const (
 		frameLen         = AudioFrameSamples // 160 samples = 20 ms @ 8 kHz
 		speechGateDBFS   = -45.0             // Active speech threshold (ignores dead carrier / room quiet)
-		minSpeechFrames  = 8                 // >= 160 ms of actual speech required
-		asl3kPeakInt16   = 0.21335 * 32767.0 // 6991 -> 3.0 kHz ASL RX Voice Display reference
+		minSpeechFrames  = 12                // >= 240 ms of actual non-DTMF speech required
+		dtmfPadFrames    = 3                 // +/-60 ms guard around any DTMF tone to strip onset/release tails
+		voter3kPeakInt16 = 0.4135 * 32767.0  // 13549 -> 3.0 kHz chan_voter reference (60% of 0 dBm0 full dev 22580)
 		clipSampleThresh = 29500             // Near full-scale int16 clipping
 	)
 
@@ -35,7 +43,29 @@ func GradeAudioLevel(pcm []int16) AudioCheckGrade {
 	}
 
 	dtmf := NewDTMFDetector(float64(AudioRateHz))
+	dtmf.SetFlatInput(flatInput)
 	nFrames := len(pcm) / frameLen
+
+	// Pass 1: Identify every DTMF frame and pad +/-60 ms around it so tone onset/release
+	// transitions and keypad clicks are never included in speech level measurement or playback.
+	excluded := make([]bool, nFrames)
+	for f := 0; f < nFrames; f++ {
+		frame := pcm[f*frameLen : (f+1)*frameLen]
+		digit, isTone := dtmf.ProcessFrame(frame)
+		if isTone || digit != 0 {
+			lo := f - dtmfPadFrames
+			if lo < 0 {
+				lo = 0
+			}
+			hi := f + dtmfPadFrames
+			if hi >= nFrames {
+				hi = nFrames - 1
+			}
+			for j := lo; j <= hi; j++ {
+				excluded[j] = true
+			}
+		}
+	}
 
 	var activePowSum float64
 	var activeSamples int
@@ -44,23 +74,26 @@ func GradeAudioLevel(pcm []int16) AudioCheckGrade {
 	firstSpeechFrame := -1
 	lastSpeechFrame := -1
 
+	// Pass 2: Measure only clean non-DTMF speech frames.
 	for f := 0; f < nFrames; f++ {
-		frame := pcm[f*frameLen : (f+1)*frameLen]
-		// Exclude any residual DTMF tone frames from speech level grading.
-		if _, isTone := dtmf.ProcessFrame(frame); isTone {
+		if excluded[f] {
 			continue
 		}
+		frame := pcm[f*frameLen : (f+1)*frameLen]
 		var sumSq float64
-		var peakAbs float64
+		var maxS, minS float64
 		var frameClips int
 		for _, s := range frame {
-			v := float64(s) / 32768.0
+			fs := float64(s)
+			v := fs / 32768.0
 			sumSq += v * v
-			a := math.Abs(float64(s))
-			if a > peakAbs {
-				peakAbs = a
+			if fs > maxS {
+				maxS = fs
 			}
-			if a >= clipSampleThresh {
+			if fs < minS {
+				minS = fs
+			}
+			if math.Abs(fs) >= clipSampleThresh {
 				frameClips++
 			}
 		}
@@ -75,7 +108,9 @@ func GradeAudioLevel(pcm []int16) AudioCheckGrade {
 		activePowSum += sumSq
 		activeSamples += frameLen
 		clipSamples += frameClips
-		framePeaks = append(framePeaks, (peakAbs/asl3kPeakInt16)*3.0)
+		// Symmetric half peak-to-peak matches pipeline OutPeakDevHz and avoids asymmetric plosive inflation.
+		apeak := (maxS - minS) * 0.5
+		framePeaks = append(framePeaks, (apeak/voter3kPeakInt16)*3.0)
 	}
 
 	if len(framePeaks) < minSpeechFrames || activeSamples == 0 {
@@ -86,16 +121,17 @@ func GradeAudioLevel(pcm []int16) AudioCheckGrade {
 	clipPct := 100.0 * float64(clipSamples) / float64(activeSamples)
 
 	sort.Float64s(framePeaks)
-	p95Idx := int(math.Floor(0.95 * float64(len(framePeaks)-1)))
-	if p95Idx < 0 {
-		p95Idx = 0
+	p85Idx := int(math.Floor(0.85 * float64(len(framePeaks)-1)))
+	if p85Idx < 0 {
+		p85Idx = 0
 	}
-	peakDevKHz := framePeaks[p95Idx]
+	peakDevKHz := framePeaks[p85Idx]
 
 	// Classify into the 6 user-requested audio-level tiers calibrated against AllStarLink Node 55553.
 	levelKey := classifyAudioLevel(activeRMSDB, peakDevKHz, clipPct)
 
-	// Extract clean trimmed PCM with ~120 ms (6 frames) leading and ~200 ms (10 frames) trailing margin.
+	// Extract clean trimmed PCM with ~120 ms (6 frames) leading and ~200 ms (10 frames) trailing margin,
+	// muting any excluded DTMF frames inside the slice so tones are never echoed back.
 	lo := firstSpeechFrame - 6
 	if lo < 0 {
 		lo = 0
@@ -105,7 +141,12 @@ func GradeAudioLevel(pcm []int16) AudioCheckGrade {
 		hi = nFrames
 	}
 	trimmed := make([]int16, (hi-lo)*frameLen)
-	copy(trimmed, pcm[lo*frameLen:hi*frameLen])
+	for f := lo; f < hi; f++ {
+		if excluded[f] {
+			continue
+		}
+		copy(trimmed[(f-lo)*frameLen:(f-lo+1)*frameLen], pcm[f*frameLen:(f+1)*frameLen])
+	}
 
 	return AudioCheckGrade{
 		HasSpeech:         true,
@@ -121,15 +162,15 @@ func GradeAudioLevel(pcm []int16) AudioCheckGrade {
 
 func classifyAudioLevel(rmsDBFS, peakDevKHz, clipPct float64) string {
 	switch {
-	case rmsDBFS >= -18.5 || peakDevKHz >= 4.4 || clipPct >= 1.5:
+	case rmsDBFS >= -13.5 || clipPct >= 1.0 || (rmsDBFS >= -16.0 && peakDevKHz >= 5.5):
 		return audio.LevelTooHot
-	case rmsDBFS >= -23.5 || peakDevKHz >= 3.6:
+	case rmsDBFS >= -16.5 || clipPct >= 0.25 || (rmsDBFS >= -17.5 && peakDevKHz >= 5.0):
 		return audio.LevelLittleHigh
-	case rmsDBFS >= -28.0:
+	case rmsDBFS >= -22.5:
 		return audio.LevelNormal
-	case rmsDBFS >= -32.5:
+	case rmsDBFS >= -27.0:
 		return audio.LevelPrettyGood
-	case rmsDBFS >= -37.5:
+	case rmsDBFS >= -33.0:
 		return audio.LevelLow
 	default:
 		return audio.LevelVeryLow

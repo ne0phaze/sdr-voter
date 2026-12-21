@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -256,5 +257,281 @@ func TestWebServerPresetsStartCaptureDiagnosticsAndStop(t *testing.T) {
 	stopResp.Body.Close()
 	if eng.State().Running {
 		t.Fatal("expected engine stopped after POST /api/stop")
+	}
+}
+
+func TestChannelBandwidthSelectionRequiresSampleRateAbove240k(t *testing.T) {
+	cfg := config.Default()
+	cfg.SDR.Backend = "synth"
+	cfg.SDR.SynthProfile = "steady"
+	cfg.SDR.SampleRateHz = 240000
+
+	eng := engine.New("test", cfg)
+	defer eng.Stop()
+
+	srv := web.NewServer(eng, "127.0.0.1:0")
+	baseURL, err := srv.Start()
+	if err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer srv.Shutdown(context.Background())
+
+	// Verify UI exposes the channelBW selector.
+	idxResp, err := http.Get(baseURL + "/")
+	if err != nil || idxResp.StatusCode != 200 {
+		t.Fatalf("GET / failed: err=%v", err)
+	}
+	idxHTML, _ := io.ReadAll(idxResp.Body)
+	idxResp.Body.Close()
+	if !strings.Contains(string(idxHTML), `id="channelBW"`) {
+		t.Fatal("expected index.html to expose channelBW selector")
+	}
+
+	postStart := func(c config.Config) (int, config.Config) {
+		body, _ := json.Marshal(map[string]any{"config": c})
+		resp, err := http.Post(baseURL+"/api/start", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatalf("POST /api/start failed: %v", err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Config config.Config `json:"config"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out.Config
+	}
+
+	// 1. At sample_rate_hz == 240000, custom channel_bw_hz must be locked to default 12500 Hz.
+	cfg240 := cfg
+	cfg240.SDR.SampleRateHz = 240000
+	cfg240.DSP.ChannelBWHz = 20000
+	status, applied := postStart(cfg240)
+	if status != http.StatusOK {
+		t.Fatalf("expected 200 for 240k start, got %d", status)
+	}
+	if applied.DSP.ChannelBWHz != 12500 {
+		t.Fatalf("expected channel_bw_hz locked to 12500 at 240000 Hz sample rate, got %.1f", applied.DSP.ChannelBWHz)
+	}
+
+	// 2. At sample_rate_hz > 240000 (e.g. 288000 Hz), custom channel_bw_hz is allowed and published in telemetry.
+	cfg288 := cfg
+	cfg288.SDR.SampleRateHz = 288000
+	cfg288.DSP.ChannelBWHz = 15000
+	status, applied = postStart(cfg288)
+	if status != http.StatusOK {
+		t.Fatalf("expected 200 for 288k start with 15000 Hz channel BW, got %d", status)
+	}
+	if applied.DSP.ChannelBWHz != 15000 {
+		t.Fatalf("expected channel_bw_hz=15000 at 288000 Hz sample rate, got %.1f", applied.DSP.ChannelBWHz)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st := eng.State()
+		if st.HasTelemetry && st.Latest.ChannelBWHz == 15000 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if st := eng.State(); !st.HasTelemetry || st.Latest.ChannelBWHz != 15000 {
+		t.Fatalf("expected telemetry channel_bw_hz=15000, got has=%v bw=%.1f", st.HasTelemetry, st.Latest.ChannelBWHz)
+	}
+
+	// 3. Out-of-range channel_bw_hz at sample_rate_hz > 240000 must still be rejected by validation.
+	cfgBad := cfg288
+	cfgBad.DSP.ChannelBWHz = 50000
+	status, _ = postStart(cfgBad)
+	if status != http.StatusBadRequest {
+		t.Fatalf("expected 400 for out-of-range channel_bw_hz=50000, got %d", status)
+	}
+}
+
+func TestVoterWatchdogPairingAndReceiverSwitch(t *testing.T) {
+	const testKey = "super-secret-watchdog-api-key-123456"
+	activeMode := "primary"
+	activeClient := "site_sdr"
+	override := "auto"
+	autoFailback := true
+	lastActor := ""
+
+	mockWatchdog := http.NewServeMux()
+	checkAuth := func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") != "Bearer "+testKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"ok":false,"error":"unauthorized"}`))
+			return false
+		}
+		return true
+	}
+	mockWatchdog.HandleFunc("/api/watchdog/status", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(w, r) {
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":             true,
+			"primary_client": "site_sdr",
+			"backup_client":  "site_rtcm",
+			"active_mode":    activeMode,
+			"active_client":  activeClient,
+			"override":       override,
+			"auto_failback":  autoFailback,
+		})
+	})
+	mockWatchdog.HandleFunc("/api/watchdog/switch", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(w, r) {
+			return
+		}
+		var req struct {
+			Target string `json:"target"`
+			Actor  string `json:"actor"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		lastActor = req.Actor
+		if req.Target == "backup" {
+			activeMode = "backup"
+			activeClient = "site_rtcm"
+			override = "manual_backup"
+		} else {
+			activeMode = "primary"
+			activeClient = "site_sdr"
+			override = "auto"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":             true,
+			"primary_client": "site_sdr",
+			"backup_client":  "site_rtcm",
+			"active_mode":    activeMode,
+			"active_client":  activeClient,
+			"override":       override,
+			"auto_failback":  autoFailback,
+		})
+	})
+	mockWatchdog.HandleFunc("/api/watchdog/config", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(w, r) {
+			return
+		}
+		var req struct {
+			AutoFailback *bool  `json:"auto_failback"`
+			Actor        string `json:"actor"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		lastActor = req.Actor
+		if req.AutoFailback != nil {
+			autoFailback = *req.AutoFailback
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":             true,
+			"primary_client": "site_sdr",
+			"backup_client":  "site_rtcm",
+			"active_mode":    activeMode,
+			"active_client":  activeClient,
+			"override":       override,
+			"auto_failback":  autoFailback,
+		})
+	})
+
+	wdLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mock watchdog: %v", err)
+	}
+	wdSrv := &http.Server{Handler: mockWatchdog}
+	go wdSrv.Serve(wdLn)
+	defer wdSrv.Close()
+	wdURL := "http://" + wdLn.Addr().String()
+
+	cfg := config.Default()
+	cfg.SDR.Backend = "synth"
+	cfg.Voter.Enabled = true
+	cfg.Voter.Host = "127.0.0.1"
+	cfg.Voter.Port = 1667
+	cfg.Voter.ClientPassword = "test"
+	eng := engine.New("test", cfg)
+	if err := eng.Start(cfg); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	defer eng.Stop()
+	srv := web.NewServer(eng, "127.0.0.1:0")
+	baseURL, err := srv.Start()
+	if err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer srv.Shutdown(context.Background())
+
+	// 1. Pair watchdog via /api/voter/watchdog/config and verify API key is redacted in response.
+	pairBody, _ := json.Marshal(map[string]any{
+		"watchdog_url":     wdURL,
+		"watchdog_api_key": testKey,
+	})
+	resp, err := http.Post(baseURL+"/api/voter/watchdog/config", "application/json", bytes.NewReader(pairBody))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("POST /api/voter/watchdog/config failed: err=%v status=%v", err, resp.StatusCode)
+	}
+	rawPair, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if strings.Contains(string(rawPair), testKey) {
+		t.Fatal("watchdog API key leaked in /api/voter/watchdog/config response")
+	}
+	var pairOut struct {
+		Configured bool           `json:"configured"`
+		Reachable  bool           `json:"reachable"`
+		Status     map[string]any `json:"status"`
+	}
+	if err := json.Unmarshal(rawPair, &pairOut); err != nil || !pairOut.Configured || !pairOut.Reachable {
+		t.Fatalf("expected configured & reachable watchdog pairing, got %s", string(rawPair))
+	}
+
+	// 2. Switch to hardware RTCM (backup) via /api/voter/watchdog/switch and verify voter auth is paused.
+	swResp, err := http.Post(baseURL+"/api/voter/watchdog/switch", "application/json", strings.NewReader(`{"target":"backup"}`))
+	if err != nil || swResp.StatusCode != 200 {
+		t.Fatalf("POST /api/voter/watchdog/switch backup failed: err=%v status=%v", err, swResp.StatusCode)
+	}
+	var swOut struct {
+		Status map[string]any `json:"status"`
+	}
+	_ = json.NewDecoder(swResp.Body).Decode(&swOut)
+	swResp.Body.Close()
+	if swOut.Status["active_client"] != "site_rtcm" || swOut.Status["override"] != "manual_backup" {
+		t.Fatalf("expected backup site_rtcm manual_backup, got %+v", swOut.Status)
+	}
+	if lastActor == "" {
+		t.Fatal("expected actor forwarded to watchdog")
+	}
+	if !eng.State().Voter.Paused {
+		t.Fatalf("expected voter auth paused after switching to backup RTCM, got %+v", eng.State().Voter)
+	}
+
+	// 3. Switch back to SDR Voter (primary) and verify auto override restored & voter auth resumed.
+	swResp2, err := http.Post(baseURL+"/api/voter/watchdog/switch", "application/json", strings.NewReader(`{"target":"primary"}`))
+	if err != nil || swResp2.StatusCode != 200 {
+		t.Fatalf("POST /api/voter/watchdog/switch primary failed: err=%v status=%v", err, swResp2.StatusCode)
+	}
+	swResp2.Body.Close()
+	if activeClient != "site_sdr" || override != "auto" {
+		t.Fatalf("expected primary site_sdr auto, got client=%q override=%q", activeClient, override)
+	}
+	if eng.State().Voter.Paused {
+		t.Fatalf("expected voter auth resumed after switching back to primary SDR, got %+v", eng.State().Voter)
+	}
+
+	// 4. Toggle watchdog auto_failback OFF then ON via /api/voter/watchdog/policy.
+	polOff, err := http.Post(baseURL+"/api/voter/watchdog/policy", "application/json", strings.NewReader(`{"auto_failback":false}`))
+	if err != nil || polOff.StatusCode != 200 {
+		t.Fatalf("POST /api/voter/watchdog/policy false failed: err=%v status=%v", err, polOff.StatusCode)
+	}
+	var polOut struct {
+		Status map[string]any `json:"status"`
+	}
+	_ = json.NewDecoder(polOff.Body).Decode(&polOut)
+	polOff.Body.Close()
+	if autoFailback || polOut.Status["auto_failback"] != false {
+		t.Fatalf("expected auto_failback=false, got mock=%v status=%+v", autoFailback, polOut.Status)
+	}
+
+	polOn, err := http.Post(baseURL+"/api/voter/watchdog/policy", "application/json", strings.NewReader(`{"auto_failback":true}`))
+	if err != nil || polOn.StatusCode != 200 {
+		t.Fatalf("POST /api/voter/watchdog/policy true failed: err=%v status=%v", err, polOn.StatusCode)
+	}
+	polOn.Body.Close()
+	if !autoFailback {
+		t.Fatal("expected auto_failback=true after re-enabling")
 	}
 }

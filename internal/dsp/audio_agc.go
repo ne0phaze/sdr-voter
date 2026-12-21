@@ -46,8 +46,8 @@ func NewAudioLeveler(enabled bool, maxDevHz, targetDevHz, maxBoostDB, maxCutDB f
 	if maxBoostDB < 0 {
 		maxBoostDB = 0
 	}
-	if maxBoostDB > 18 {
-		maxBoostDB = 18
+	if maxBoostDB > 24 {
+		maxBoostDB = 24
 	}
 	if maxCutDB < 0 {
 		maxCutDB = 0
@@ -64,11 +64,11 @@ func NewAudioLeveler(enabled bool, maxDevHz, targetDevHz, maxBoostDB, maxCutDB f
 		enabled:    enabled,
 		ceiling:    ceiling,
 		targetRMS:  targetRMS,
-		gateRMS:    0.040, // -28 dBFS voice activity threshold (prevents boosting weak-signal hiss)
+		gateRMS:    0.0125, // -38 dBFS voice activity threshold (amplifies weak stations down to -37 dBFS while preventing room-echo/dead-carrier feedback)
 		maxGain:    math.Pow(10.0, maxBoostDB/20.0),
 		minGain:    math.Pow(10.0, -maxCutDB/20.0),
-		attackCoef: 1.0 - math.Exp(-1.0/(0.035*sampleRateHz)), // 35 ms fast syllabic attack
-		relCoef:    1.0 - math.Exp(-1.0/(0.250*sampleRateHz)), // 250 ms smooth syllabic rise
+		attackCoef: 1.0 - math.Exp(-1.0/(0.012*sampleRateHz)), // 12 ms fast syllabic attack on hot peaks
+		relCoef:    1.0 - math.Exp(-1.0/(0.065*sampleRateHz)), // 65 ms responsive syllabic boost on weak voices
 		limAtk:     1.0 - math.Exp(-1.0/(0.001*sampleRateHz)), // 1 ms fast peak limiter attack
 		limRel:     1.0 - math.Exp(-1.0/(0.060*sampleRateHz)), // 60 ms peak limiter release
 		gain:       1.0,

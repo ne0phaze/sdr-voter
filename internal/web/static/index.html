@@ -135,6 +135,7 @@
   }
   input[type="checkbox"] { width: auto; min-height: auto; accent-color: var(--accent); }
   input:focus, select:focus { outline: none; border-color: var(--accent); }
+  input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
 
   .hint { font-size: 0.76rem; color: var(--muted); margin-top: 4px; }
   .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
@@ -271,7 +272,7 @@
     <span class="pill warn hidden" id="pillDigital"><span class="dot"></span><span id="txtDigital">DIGITAL RF</span></span>
     <span class="pill hidden" id="pillGPS"><span class="dot"></span><span id="txtGPS">GPS OFF</span></span>
     <span class="pill" id="pillVoter"><span class="dot"></span><span id="txtVoter">VOTER OFF</span></span>
-    <label id="expToggleWrap" class="pill hidden" style="cursor:pointer;user-select:none;" title="Show experimental tools: Digital-Mode Interference Gate (DMR/4FSK), Voice Audio AGC &amp; Soft Limiter, Idle RF Baseline, and Live Signal Test">
+    <label id="expToggleWrap" class="pill hidden" style="cursor:pointer;user-select:none;" title="Show experimental tools: Digital-Mode Interference Gate (DMR/4FSK) and Voice Audio AGC &amp; Soft Limiter">
       <input id="chkExperimental" type="checkbox" style="margin:0;width:auto" />
       <span>&#129514; Exp</span>
     </label>
@@ -382,7 +383,7 @@
             <div class="dev-bar-col">
               <div class="dev-track">
                 <div class="dev-fill" id="devBar"></div>
-                <div class="dev-tick-3k" title="3.0 kHz AllStarLink alignment reference (-13.4 dBFS peak)"></div>
+                <div class="dev-tick-3k" title="3.0 kHz chan_voter alignment reference (60% of 0 dBm0 full deviation)"></div>
                 <div class="dev-peak-mark" id="devPeakMark"></div>
               </div>
               <div class="dev-scale">
@@ -417,6 +418,15 @@
           <div class="metric"><div class="k">Active RX Freq</div><div class="v" id="valSource">Idle</div></div>
           <div class="metric"><div class="k">Frames Processed</div><div class="v" id="valFrames">0</div></div>
           <div class="metric"><div class="k">AllStar Voter Link</div><div class="v" id="valVoterPublic">Disabled</div></div>
+        </div>
+
+        <div id="monWatchdogBar" class="meter-box hidden" style="margin-bottom:0;margin-top:10px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-size:0.74rem;color:var(--muted);text-transform:uppercase;">Active Site Receiver</span>
+            <span id="monWdBadge" class="badge b-info">--</span>
+            <span id="monWdSub" class="hint" style="margin:0;"></span>
+          </div>
+          <button id="btnMonSwitchRx" type="button" style="padding:5px 11px;min-height:30px;font-size:0.78rem;">Switch Receiver</button>
         </div>
       </section>
     </div>
@@ -556,6 +566,21 @@
               </select>
             </label>
           </div>
+          <div id="channelBwWrap" class="stack" style="gap:4px">
+            <label>
+              DSP Channel Filter Bandwidth (Hz)
+              <select id="channelBW" disabled>
+                <option value="6250">6250 Hz (6.25 kHz Ultra-Narrow)</option>
+                <option value="8000">8000 Hz (8 kHz Tight Narrow)</option>
+                <option value="10000">10000 Hz (10 kHz Narrow FM)</option>
+                <option value="12500" selected>12500 Hz (12.5 kHz Standard FM — Default)</option>
+                <option value="15000">15000 Hz (15 kHz Wide NBFM)</option>
+                <option value="20000">20000 Hz (20 kHz Wide FM)</option>
+                <option value="25000">25000 Hz (25 kHz Max IF Passband)</option>
+              </select>
+            </label>
+            <div id="channelBwHint" class="hint" style="margin:0;">Locked to 12.5 kHz @ 240 kSPS — select a Sample Rate &gt; 240000 Hz to customize DSP channel bandwidth.</div>
+          </div>
 
           <div id="rfParams" class="stack" style="gap:10px">
             <div class="grid3">
@@ -583,11 +608,11 @@
             </div>
             <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
               <button id="btnResetDefaults" type="button">&#8634; Reset RF / Audio / Squelch Defaults</button>
-              <button id="btnCalibrateRF" class="exp-only hidden" type="button">&#128225; Idle RF Baseline (Exp)</button>
-              <button id="btnCalibrateLive" class="exp-only hidden" type="button">&#127897; Live Signal Test (Exp)</button>
+              <button id="btnCalibrateRF" type="button">&#128225; Idle RF Baseline</button>
+              <button id="btnCalibrateLive" type="button">&#127897; Live Signal Test</button>
             </div>
             <div id="rfBaselineText" class="hint hidden" style="margin:0"></div>
-            <div id="liveCalibText" class="hint exp-only hidden" style="margin:0;color:var(--accent)"></div>
+            <div id="liveCalibText" class="hint hidden" style="margin:0;color:var(--accent)"></div>
           </div>
 
           <div id="secRtlTcp" class="hidden"><label>rtl_tcp Server Address (host:port) <input id="rtlTcpAddr" type="text" placeholder="192.168.1.50:1234" /></label></div>
@@ -651,8 +676,8 @@
             <label class="inline"><input id="audioAGC" type="checkbox" /> <strong>&#129514; Voice Audio AGC &amp; Soft Limiter (Experimental)</strong></label>
             <div class="grid3">
               <label>Target Deviation (Hz) <input id="targetDevHz" type="number" step="100" min="1000" max="5000" value="2500" /></label>
-              <label>Max Boost (dB) <input id="agcMaxBoostDB" type="number" step="1" min="0" max="18" value="6" /></label>
-              <label>Max Cut (dB) <input id="agcMaxCutDB" type="number" step="1" min="0" max="20" value="10" /></label>
+              <label>Max Boost (dB) <input id="agcMaxBoostDB" type="number" step="1" min="0" max="24" value="12" /></label>
+              <label>Max Cut (dB) <input id="agcMaxCutDB" type="number" step="1" min="0" max="24" value="10" /></label>
             </div>
           </div>
         </div>
@@ -713,6 +738,38 @@
           <div class="metric"><div class="k">Audio Frames Sent</div><div class="v" id="valVoterFrames">0</div></div>
           <div class="metric"><div class="k">Keep-Alives / RX Pkts</div><div class="v" id="valVoterPkts">0 / 0</div></div>
           <div class="metric"><div class="k">Last Voter Error</div><div class="v" id="valVoterErr" style="color:var(--muted)">None</div></div>
+        </div>
+
+        <hr />
+        <div class="stack" style="gap:8px">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+            <strong style="font-size:0.84rem;color:var(--accent);">&#128256; Site Receiver Switch &amp; Failover Watchdog</strong>
+            <span id="wdStatusBadge" class="badge b-info">Not Paired</span>
+          </div>
+          <div id="wdStatusDetail" class="hint" style="margin:0;">Pair with the AllStarLink host's <code>sdr-voter-watchdog</code> service to switch between SDR Voter and Hardware RTCM from this console.</div>
+          <div id="wdSwitchBtns" class="btn-row hidden" style="margin-top:2px;">
+            <button id="btnSwitchSDR" class="primary" type="button">Use SDR Voter (Auto Failover)</button>
+            <button id="btnSwitchRTCM" type="button" style="border-color:var(--warn);color:var(--warn);">Switch to Hardware RTCM</button>
+            <button id="btnRefreshWatchdog" type="button">&#8635; Refresh</button>
+          </div>
+          <div id="wdAutoFailbackWrap" class="hidden" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:6px;background:rgba(255,255,255,0.03);border:1px solid var(--border);">
+            <label class="inline" style="margin:0;">
+              <input id="chkAutoFailback" type="checkbox" checked />
+              <strong>Auto-Failback to SDR Voter</strong>
+              <span id="wdAutoFailbackDesc" class="hint" style="margin:0;">(returns after 5 min healthy when idle)</span>
+            </label>
+            <span id="wdDowntimeHint" class="hint" style="margin:0;"></span>
+          </div>
+          <div id="wdPairWrap" class="stack hidden" style="gap:8px;margin-top:4px;padding-top:8px;border-top:1px dashed var(--border);">
+            <div class="grid2">
+              <label>Watchdog Control URL <input id="voterWatchdogUrl" type="text" placeholder="http://192.168.1.10:8889" /></label>
+              <label>Watchdog Pairing API Key <input id="voterWatchdogKey" type="password" placeholder="Leave blank to keep paired key" autocomplete="new-password" /></label>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+              <button id="btnSaveWatchdogPair" type="button">Save &amp; Test Watchdog Pairing</button>
+              <span id="wdPairMsg" class="hint" style="margin:0;"></span>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -805,27 +862,79 @@
 
         <hr />
         <div class="stack" style="gap:8px">
-          <label class="inline"><input id="parrotEnabled" type="checkbox" /> <strong>DTMF Audio Check &amp; Voice Parrot (Zero-Dependency)</strong></label>
+          <label class="inline"><input id="parrotEnabled" type="checkbox" /> <strong>DTMF Audio Check &amp; Voice Parrot</strong></label>
           <div class="grid3">
             <label>DTMF Trigger Code <input id="parrotDTMFCode" type="text" maxlength="8" value="*55" placeholder="*55" /></label>
             <label>Cooldown (sec) <input id="parrotCooldownSec" type="number" min="0" max="300" value="15" /></label>
             <label>Max Capture (sec) <input id="parrotMaxRecSec" type="number" min="2" max="30" value="12" /></label>
           </div>
-          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;">
+          <div class="grid3">
+            <label>
+              Signal Report Tone Preset
+              <select id="parrotPreset">
+                <option value="proper">Proper (Standard)</option>
+                <option value="polite">Polite (Friendly)</option>
+                <option value="snarky">Snarky (Playful)</option>
+                <option value="sarcastic">Extremely Sarcastic</option>
+                <option value="custom">Custom (Admin Phrases)</option>
+              </select>
+            </label>
+            <label>
+              Voice Engine
+              <select id="parrotVoiceEngine">
+                <option value="auto">Auto (Best Available)</option>
+                <option value="builtin">Built-in Studio Voices (Zero-Install)</option>
+              </select>
+            </label>
+            <label>
+              Voice Profile
+              <select id="parrotVoiceProfile">
+                <option value="us_female">US English — Studio Clear (Built-in)</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
             <label class="inline" style="font-size:0.8rem;"><input id="parrotPlayback" type="checkbox" checked /> Play back user audio after spoken level report</label>
-            <div style="display:flex;gap:6px;align-items:center;">
-              <select id="promptPreviewSel" aria-label="Preview Embedded Voice Prompt" style="width:auto;min-height:30px;padding:3px 7px;font-size:0.76rem;">
+            <div style="display:flex;gap:8px;align-items:center;font-size:0.78rem;color:var(--muted);">
+              <span>Voice Speed:</span>
+              <input id="parrotVoiceSpeed" type="range" min="0.75" max="1.35" step="0.05" value="1.0" style="width:110px;" aria-label="Voice Speed" />
+              <span id="parrotSpeedVal" style="font-family:var(--mono);min-width:36px;">1.00x</span>
+            </div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;">
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <select id="promptPreviewSel" aria-label="Preview Voice Prompt" style="width:auto;min-height:30px;padding:3px 7px;font-size:0.76rem;">
                 <option value="very_low">Very low</option>
                 <option value="low">Low</option>
                 <option value="pretty_good">Pretty good</option>
                 <option value="normal" selected>Normal</option>
-                <option value="little_high">A little high</option>
+                <option value="little_high">Hot</option>
                 <option value="too_hot">Way too hot</option>
               </select>
-              <button id="btnPreviewPrompt" type="button" style="padding:3px 9px;min-height:30px;font-size:0.75rem;">&#9654; Preview Voice</button>
+              <button id="btnPreviewPrompt" type="button" style="padding:3px 9px;min-height:30px;font-size:0.75rem;">&#9654; Preview PC</button>
+              <button id="btnTxPrompt" type="button" style="padding:3px 9px;min-height:30px;font-size:0.75rem;" title="Transmit the selected voice prompt over AllStarLink chan_voter to verify repeater TX">&#128225; Test Repeater TX</button>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <button id="btnSaveParrotLive" type="button" style="padding:3px 9px;min-height:30px;font-size:0.75rem;">&#128190; Apply Voice Settings Live</button>
+              <button id="btnTogglePhraseEditor" type="button" style="padding:3px 9px;min-height:30px;font-size:0.75rem;">&#9998; Edit Phrases</button>
             </div>
           </div>
-          <div class="hint" style="margin:0;">Dial the DTMF code (e.g. <code>*55</code>) and speak in the same transmission — or dial <code>*55</code>, unkey, and speak within 12s. Speaks one of 6 embedded voice prompts (<em>very low</em> &rarr; <em>way too hot</em>) then echoes back clean voice with DTMF trimmed. Click <strong>Apply &amp; Start Receiver</strong> after changing.</div>
+          <div id="parrotSaveStatus" class="hint hidden" style="margin:0;color:var(--ok);"></div>
+          <div id="parrotEngineList" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;"></div>
+          <div id="parrotInstallStatus" class="hint hidden" style="margin:0;"></div>
+          <div id="parrotVoiceHint" class="hint hidden" style="margin:0;"></div>
+          <div id="parrotPhraseEditor" class="hidden stack" style="gap:6px;padding:10px;border:1px solid var(--border);border-radius:8px;background:rgba(0,0,0,0.14);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="font-size:0.76rem;color:var(--muted);font-weight:600;text-transform:uppercase;">Signal Report Phrase Editor</span>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <span id="parrotPresetDesc" class="hint" style="margin:0;">Editing any phrase switches Tone Preset to Custom.</span>
+                <button id="btnSavePhrasesLive" type="button" class="primary" style="padding:3px 10px;min-height:28px;font-size:0.74rem;">&#128190; Save &amp; Apply Phrases</button>
+              </div>
+            </div>
+            <div id="parrotPhraseRows" class="stack" style="gap:6px;"></div>
+          </div>
+          <div class="hint" style="margin:0;">Dial the DTMF code (e.g. <code>*55</code>) and speak in the same transmission — or dial <code>*55</code>, unkey, and speak within 12s. Voice preset, profile, and speed changes apply <strong>live immediately</strong> with zero receiver restart.</div>
+          <div id="valParrotLive" class="hint hidden" style="margin:0;font-family:var(--mono);"></div>
           <div id="valLastAudioCheck" class="hint hidden" style="margin:0;color:var(--accent);font-family:var(--mono);"></div>
           <audio id="promptPreviewAudio" class="hidden"></audio>
         </div>
@@ -996,8 +1105,8 @@
       <h3>3. SDR Hardware, Sample Rate, RF Gain &amp; High-RF Site Filtering</h3>
       <ul>
         <li><strong>On-Demand SDR Device Discovery:</strong> Selecting or opening the <strong>SDR Device</strong> dropdown scans attached local SDR hardware on demand (indicated by the <code>Scanning...</code> / <code>Scanned HH:MM:SS</code> status badge) without interrupting an active receiver stream.</li>
-        <li><strong>Sample Rate &amp; Low-Latency USB:</strong> <code>240000 Hz</code> (240 kSPS) with <strong>Low-Latency USB</strong> (<code>rtl_sdr -b 16KB</code>, ~28–34 ms USB block latency on Linux/macOS vs ~455–546 ms via <code>rtl_tcp</code>) is the recommended default for narrow R820T analog IF selectivity and fast COR/audio response on 2m/70cm sites. Uncheck <em>Low-Latency USB</em> to use loopback <code>rtl_tcp</code> when live RF gain adjustments or Idle RF Baseline sweeps are required.</li>
-        <li><strong>Manual Fixed Gain:</strong> Default <code>35.0 dB</code> provides predictable weak-signal sensitivity on remote repeater sites. Monitor <em>Wideband IQ</em> and the <em>ADC CLIP</em> indicator; reduce manual gain if adjacent transmitters drive the ADC into clipping.</li>
+        <li><strong>Sample Rate, DSP Channel Bandwidth &amp; Low-Latency USB:</strong> <code>240000 Hz</code> (240 kSPS) with <strong>Low-Latency USB</strong> (<code>rtl_sdr -b 16KB</code>, ~28–34 ms USB block latency on Linux/macOS vs ~455–546 ms via <code>rtl_tcp</code>) is the recommended default for narrow R820T analog IF selectivity and fast COR/audio response on 2m/70cm sites. Selecting a <strong>Sample Rate &gt; 240000 Hz</strong> unlocks the <strong>DSP Channel Filter Bandwidth</strong> selector (<code>6.25–25 kHz</code>, default <code>12.5 kHz</code>) to tailor pre-discriminator selectivity and update the shaded passband on the live spectrum. Uncheck <em>Low-Latency USB</em> to use loopback <code>rtl_tcp</code> when live RF gain adjustments or Idle RF Baseline sweeps are required.</li>
+        <li><strong>Manual Fixed Gain &amp; Smart Auto (Anti-Clip AGC):</strong> Default Manual <code>35.0 dB</code> provides predictable weak-signal sensitivity on remote repeater sites. Monitor <em>Wideband IQ</em> and the <em>ADC CLIP</em> indicator; reduce manual gain if adjacent transmitters drive the ADC into clipping. When <strong>Smart Auto</strong> is selected (requires <code>rtl_tcp</code> live gain), it regulates idle Wideband IQ into the optimal <code>-20 to -14 dBFS</code> headroom window (capped by <em>Auto Max Ceiling</em>), trims back sustained high wideband levels, and verifies every gain increment after USB settle — automatically reverting to the prior better gain step if wideband headroom degrades or intermodulation jumps.</li>
         <li><strong>RF Bandpass Filtering:</strong> At multi-transmitter repeater sites, installing an inline 2m (144–148 MHz) or 70cm bandpass filter/cavity ahead of the SDR reduces out-of-band RF energy, intermodulation products, and receiver desensing.</li>
         <li><strong>Hardware IF Offset Tuning:</strong> <code>sdr-voter</code> automatically tunes the SDR +53 kHz off-center and digitally mixes back to baseband to eliminate the 0 Hz DC/LO spike and ADC clipping distortion products.</li>
       </ul>
@@ -1053,7 +1162,7 @@
     <p id="authModalDesc" class="hint" style="margin-top:0;margin-bottom:12px;">Sign in to change receiver settings, stream live audio, or manage security.</p>
     <div id="authModalErr" class="hint hidden" style="color:#fecaca;background:#450a0a;border:1px solid #991b1b;padding:7px 9px;border-radius:6px;margin-bottom:10px;"></div>
     <div class="stack" style="gap:10px">
-      <label>Username <input id="loginUser" type="text" autocomplete="username" placeholder="admin" /></label>
+      <label>Username <input id="loginUser" type="text" autocomplete="username" /></label>
       <label>Password <input id="loginPass" type="password" autocomplete="current-password" placeholder="password" /></label>
       <label id="setupTokenWrap" class="hidden">
         One-Time Server Setup Token (printed in server logs)
@@ -1080,7 +1189,8 @@
   const histRssi = [], histQuiet = [], MAX_HIST = 140;
   let devPeakHoldHz = 0, prevRxActive = false;
   let audioGainDebounce = null;
-  let latestSpec = null, latestSpanHz = 48000;
+  let latestSpec = null, latestSpanHz = 48000, latestChannelBWHz = 12500;
+  const CHANNEL_BW_DEFAULT_HZ = 12500, CHANNEL_BW_MIN_SAMPLE_RATE = 240000;
   let specFloorDB = -72, specRangeDB = 65, sseIntervalMs = 100, specSplitPct = 50;
   const SPEC_WF_TOTAL_PX = 400;
 
@@ -1170,8 +1280,8 @@
     }
     sctx.fillText(`${Math.round(topDB)} dB`, 6 * dpr, 12 * dpr);
     sctx.fillText(`${Math.round(specFloorDB)} dB`, 6 * dpr, sh - 4 * dpr);
-    // Highlight ±6.25 kHz NBFM passband around center
-    const passW = sw * (12500 / Math.max(24000, latestSpanHz));
+    // Highlight active DSP channel passband around center
+    const passW = sw * (Math.min(latestChannelBWHz, latestSpanHz) / Math.max(24000, latestSpanHz));
     sctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
     sctx.fillRect((sw - passW) / 2, 0, passW, sh);
     sctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
@@ -1261,6 +1371,23 @@
     });
   }
 
+  function updateChannelBWState(preferredBW) {
+    const sr = parseInt($('sampleRate').value, 10) || CHANNEL_BW_MIN_SAMPLE_RATE;
+    const allowed = sr > CHANNEL_BW_MIN_SAMPLE_RATE;
+    const sel = $('channelBW');
+    sel.disabled = !allowed;
+    if (!allowed) {
+      sel.value = String(CHANNEL_BW_DEFAULT_HZ);
+      $('channelBwHint').textContent = 'Locked to 12.5 kHz @ 240 kSPS — select a Sample Rate > 240000 Hz to customize DSP channel bandwidth.';
+    } else {
+      if (preferredBW != null && preferredBW >= 4000 && preferredBW <= 40000) {
+        const valStr = String(Math.round(preferredBW));
+        setSelectOrInsert(sel, valStr, `${valStr} Hz (Custom)`);
+      }
+      $('channelBwHint').textContent = 'Controls the complex IQ channel filter before FM demodulation (also updates the shaded passband on the live spectrum).';
+    }
+  }
+
   function updateBackendVisibility() {
     const b = $('sdrBackend').value;
     $('secRtlTcp').classList.toggle('hidden', b !== 'rtl_tcp');
@@ -1282,7 +1409,8 @@
     currentCfg = cfg;
     $('freqMHz').value = (cfg.sdr.frequency_hz / 1e6).toFixed(4);
     $('sdrBackend').value = cfg.sdr.backend;
-    $('sampleRate').value = String(cfg.sdr.sample_rate_hz);
+    setSelectOrInsert($('sampleRate'), String(cfg.sdr.sample_rate_hz), String(cfg.sdr.sample_rate_hz));
+    updateChannelBWState(cfg.dsp.channel_bw_hz);
     $('gainMode').value = cfg.sdr.gain_mode || (cfg.sdr.gain_db < 0 ? 'hw_agc' : 'manual');
     $('gainDB').value = cfg.sdr.gain_db < 0 ? 35.0 : cfg.sdr.gain_db;
     $('gainMaxDB').value = cfg.sdr.gain_max_db > 0 ? cfg.sdr.gain_max_db : 40.2;
@@ -1295,7 +1423,7 @@
     $('liveAudioGainVal').textContent = `${agVal.toFixed(2)}x`;
     $('audioAGC').checked = !!cfg.dsp.audio_agc;
     $('targetDevHz').value = Math.round(cfg.dsp.target_dev_hz > 0 ? cfg.dsp.target_dev_hz : 2500);
-    $('agcMaxBoostDB').value = cfg.dsp.agc_max_boost_db >= 0 ? cfg.dsp.agc_max_boost_db : 6;
+    $('agcMaxBoostDB').value = cfg.dsp.agc_max_boost_db >= 0 ? cfg.dsp.agc_max_boost_db : 12;
     $('agcMaxCutDB').value = cfg.dsp.agc_max_cut_db >= 0 ? cfg.dsp.agc_max_cut_db : 10;
     $('rtlTcpAddr').value = cfg.sdr.rtl_tcp_addr || '';
     setDeviceIndexOption(cfg.sdr.device_index || 0);
@@ -1336,6 +1464,8 @@
     $('voterGpsLat').value = cfg.voter.gps_lat || '';
     $('voterGpsLon').value = cfg.voter.gps_lon || '';
     $('voterGpsElev').value = cfg.voter.gps_elev || '';
+    $('voterWatchdogUrl').value = cfg.voter.watchdog_url || '';
+    $('voterWatchdogKey').value = '';
     const g = cfg.gps || {};
     $('gpsEnabled').checked = !!g.enabled;
     setSelectOrInsert($('gpsSerialDevice'), g.serial_device || '', g.serial_device ? `${g.serial_device} — Configured` : 'None / Click to scan...');
@@ -1355,6 +1485,21 @@
     $('parrotPlayback').checked = pr.playback_audio !== false;
     $('parrotCooldownSec').value = (pr.cooldown_sec != null ? pr.cooldown_sec : 15);
     $('parrotMaxRecSec').value = pr.max_record_sec || 12;
+    const presetId = pr.preset || 'proper';
+    $('parrotPreset').value = presetId;
+    const engId = pr.voice_engine || 'auto';
+    if ([...$('parrotVoiceEngine').options].some(o => o.value === engId)) {
+      $('parrotVoiceEngine').value = engId;
+    } else {
+      $('parrotVoiceEngine').value = 'auto';
+    }
+    populateVoiceProfiles($('parrotVoiceEngine').value, pr.voice_profile || 'us_female');
+    const spd = (pr.voice_speed && pr.voice_speed >= 0.7 && pr.voice_speed <= 1.4) ? pr.voice_speed : 1.0;
+    $('parrotVoiceSpeed').value = spd.toFixed(2);
+    $('parrotSpeedVal').textContent = `${spd.toFixed(2)}x`;
+    populatePhraseInputs(presetId, pr);
+    if (presetId === 'custom') $('parrotPhraseEditor').classList.remove('hidden');
+    updateParrotVoiceHint();
     updateGPSVotingHint();
     updateVoterHint();
     const matched = presets.find(p => p.frequency_hz === cfg.sdr.frequency_hz);
@@ -1368,6 +1513,9 @@
     cfg.sdr.backend = $('sdrBackend').value;
     cfg.sdr.frequency_hz = Math.round(parseFloat($('freqMHz').value) * 1e6);
     cfg.sdr.sample_rate_hz = parseInt($('sampleRate').value, 10);
+    cfg.dsp.channel_bw_hz = (cfg.sdr.sample_rate_hz > CHANNEL_BW_MIN_SAMPLE_RATE)
+      ? (parseFloat($('channelBW').value) || CHANNEL_BW_DEFAULT_HZ)
+      : CHANNEL_BW_DEFAULT_HZ;
     cfg.sdr.gain_mode = $('gainMode').value;
     cfg.sdr.gain_db = parseFloat($('gainDB').value);
     if (isNaN(cfg.sdr.gain_db)) cfg.sdr.gain_db = 35.0;
@@ -1387,7 +1535,7 @@
     cfg.dsp.audio_gain = parseFloat($('audioGain').value) || 1.0;
     cfg.dsp.audio_agc = $('audioAGC').checked;
     cfg.dsp.target_dev_hz = parseFloat($('targetDevHz').value) || 2500;
-    const bv = parseFloat($('agcMaxBoostDB').value); cfg.dsp.agc_max_boost_db = isNaN(bv) ? 6 : bv;
+    const bv = parseFloat($('agcMaxBoostDB').value); cfg.dsp.agc_max_boost_db = isNaN(bv) ? 12 : bv;
     const cv = parseFloat($('agcMaxCutDB').value); cfg.dsp.agc_max_cut_db = isNaN(cv) ? 10 : cv;
     const ctcssVal = parseFloat($('ctcssSelect').value) || 0;
     cfg.squelch.ctcss_hz = ctcssVal;
@@ -1420,6 +1568,7 @@
     cfg.voter.gps_lat = $('voterGpsLat').value.trim();
     cfg.voter.gps_lon = $('voterGpsLon').value.trim();
     cfg.voter.gps_elev = $('voterGpsElev').value.trim();
+    cfg.voter.watchdog_url = $('voterWatchdogUrl').value.trim();
     cfg.gps = cfg.gps || {};
     cfg.gps.enabled = $('gpsEnabled').checked;
     cfg.gps.serial_device = $('gpsSerialDevice').value.trim();
@@ -1439,6 +1588,17 @@
     cfg.parrot.playback_audio = $('parrotPlayback').checked;
     const pcd = parseInt($('parrotCooldownSec').value, 10); cfg.parrot.cooldown_sec = isNaN(pcd) ? 15 : pcd;
     cfg.parrot.max_record_sec = parseInt($('parrotMaxRecSec').value, 10) || 12;
+    cfg.parrot.preset = $('parrotPreset').value || 'proper';
+    cfg.parrot.voice_engine = $('parrotVoiceEngine').value || 'auto';
+    cfg.parrot.voice_profile = $('parrotVoiceProfile').value || '';
+    const pspd = parseFloat($('parrotVoiceSpeed').value); cfg.parrot.voice_speed = isNaN(pspd) ? 1.0 : pspd;
+    const ph = readPhraseInputs();
+    cfg.parrot.phrase_very_low = ph.very_low;
+    cfg.parrot.phrase_low = ph.low;
+    cfg.parrot.phrase_pretty_good = ph.pretty_good;
+    cfg.parrot.phrase_normal = ph.normal;
+    cfg.parrot.phrase_little_high = ph.little_high;
+    cfg.parrot.phrase_too_hot = ph.too_hot;
     cfg.voter.timing_mode = (!cfg.voter.general_purpose && cfg.gps.enabled) ? 'gps_pps' : 'general_purpose';
     return cfg;
   }
@@ -1553,6 +1713,7 @@
       renderSparkline();
 
       if (t.spectrum_span_hz) latestSpanHz = t.spectrum_span_hz;
+      if (t.channel_bw_hz > 0) latestChannelBWHz = t.channel_bw_hz;
       if (t.spectrum_db && t.spectrum_db.length >= WF_BINS) pushWaterfallRow(t.spectrum_db);
     }
 
@@ -1572,6 +1733,8 @@
       pV.className = 'pill'; $('txtVoter').textContent = 'VOTER OFF'; $('valVoterPublic').textContent = 'Disabled';
     } else if (!st.running) {
       pV.className = 'pill'; $('txtVoter').textContent = 'VOTER STOP'; $('valVoterPublic').textContent = 'Stopped';
+    } else if (v.paused) {
+      pV.className = 'pill'; $('txtVoter').textContent = 'VOTER STANDBY'; $('valVoterPublic').textContent = 'Standby (RTCM Active)';
     } else if (v.authenticated && v.voting_gated) {
       pV.className = 'pill warn'; $('txtVoter').textContent = 'VOTER GPS WAIT'; $('valVoterPublic').textContent = 'Paused (GPS Unlocked)';
     } else if (v.authenticated) {
@@ -1593,7 +1756,11 @@
     if (v.host_flags & 0x02) flagParts.push('ALWAYS');
     const flagSuffix = flagParts.length ? ` [${flagParts.join(',')}]` : '';
     const altSuffix = v.using_alt_host ? ' (ALT)' : '';
-    $('valVoterState').textContent = !v.enabled ? 'Disabled' : (!st.running ? `Stopped (${v.remote_addr || 'idle'})` : (v.authenticated ? `Connected (${v.remote_addr}${altSuffix})${flagSuffix}` : `Handshaking (${v.remote_addr}${altSuffix})`));
+    $('valVoterState').textContent = !v.enabled ? 'Disabled'
+      : (!st.running ? `Stopped (${v.remote_addr || 'idle'})`
+      : (v.paused ? `Paused (${v.pause_reason || 'Hardware RTCM active'})`
+      : (v.authenticated ? `Connected (${v.remote_addr}${altSuffix})${flagSuffix}`
+      : `Handshaking (${v.remote_addr}${altSuffix})`)));
     const bufNote = v.tx_buffer_samples > 0 ? ` · Buf ${v.tx_buffer_samples} (${(v.tx_buffer_ms || 0).toFixed(0)}ms, Q:${v.tx_queue_depth || 0})` : '';
     $('valVoterFrames').textContent = `${v.audio_frames_sent || 0}${bufNote}`;
     const pingNote = v.pings_responded ? ` · ${v.pings_responded} ping` : '';
@@ -1624,6 +1791,24 @@
       else if (g.last_anomaly) coordParts.push(`Last Anomaly: ${g.last_anomaly}`);
       $('valGPSCoords').textContent = coordParts.join(' · ');
     }
+
+    const pr = st.parrot || {};
+    const prEl = $('valParrotLive');
+    if (pr.enabled) {
+      const bits = [];
+      if (pr.status_text) bits.push(pr.status_text);
+      if (pr.armed) bits.push(`ARMED (${(pr.armed_left_sec || 0).toFixed(0)}s)`);
+      if (pr.recent_dtmf) bits.push(`Recent DTMF: ${pr.recent_dtmf}`);
+      prEl.textContent = `DTMF Parrot (${pr.trigger_code || '*55'}): ${bits.join(' · ')}`;
+      prEl.style.color = pr.armed ? 'var(--ok)' : 'var(--muted)';
+      prEl.classList.remove('hidden');
+    } else {
+      prEl.classList.add('hidden');
+    }
+    const btnTxP = $('btnTxPrompt');
+    const txDisabled = !(st.running && v.authenticated) || voterPlaying;
+    if (btnTxP) btnTxP.disabled = txDisabled;
+    document.querySelectorAll('.btn-phrase-tx').forEach(b => { b.disabled = txDisabled; });
 
     const ac = st.last_audio_check;
     const acEl = $('valLastAudioCheck');
@@ -1669,28 +1854,27 @@
     $('btnDlIQ').classList.toggle('hidden', !st.has_iq_recording);
 
     const btnCal = $('btnCalibrateRF'), btnLive = $('btnCalibrateLive');
-    btnCal.disabled = !st.running || !st.live_gain_supported || !!st.calibrating;
+    btnCal.disabled = !st.running || !!st.calibrating;
     btnLive.disabled = !st.running || !!st.calibrating;
-    btnCal.textContent = st.calibrating ? '⏳ Calibrating...' : '📡 Idle RF Baseline (Exp)';
-    btnLive.textContent = st.calibrating ? '⏳ Calibrating...' : '🎙️ Live Signal Test (Exp)';
+    btnCal.textContent = st.calibrating ? '⏳ Calibrating...' : '📡 Idle RF Baseline';
+    btnLive.textContent = st.calibrating ? '⏳ Calibrating...' : '🎙️ Live Signal Test';
     $('btnResetDefaults').disabled = !!st.calibrating;
     $('btnApplyGain').disabled = !st.running || !st.live_gain_supported || !!st.calibrating;
 
-    const expShown = $('chkExperimental').checked;
     if (st.calibrating && st.calibrate_status) {
       $('liveCalibText').textContent = '⏳ ' + st.calibrate_status;
-      if (expShown) $('liveCalibText').classList.remove('hidden');
+      $('liveCalibText').classList.remove('hidden');
     } else if (st.live_calibration) {
       const c = st.live_calibration;
-      $('liveCalibText').textContent = `Live TX Calib: RF ${c.optimal_rf_gain_db.toFixed(1)} dB | Quieting ${c.measured_quieting_db.toFixed(1)} dB | Audio ${c.recommended_audio_gain.toFixed(1)}x`;
-      if (expShown) $('liveCalibText').classList.remove('hidden');
+      $('liveCalibText').textContent = `Live Signal Test: RF ${c.optimal_rf_gain_db.toFixed(1)} dB | Quieting ${c.measured_quieting_db.toFixed(1)} dB | RMS ${c.measured_audio_rms_dbfs.toFixed(1)} dBFS | Audio ${c.recommended_audio_gain.toFixed(2)}x — ${c.notes || ''}`;
+      $('liveCalibText').classList.remove('hidden');
     } else {
       $('liveCalibText').textContent = ''; $('liveCalibText').classList.add('hidden');
     }
     if (st.rf_baseline) {
       const b = st.rf_baseline;
       $('rfBaselineText').classList.remove('hidden');
-      $('rfBaselineText').textContent = `Idle Baseline: ${b.recommended_gain_db.toFixed(1)} dB | WB ${b.wideband_dbfs.toFixed(1)} dBFS | Clip ${b.adc_clip_pct.toFixed(1)}% — ${b.environment_label}`;
+      $('rfBaselineText').textContent = `Idle Baseline: ${b.recommended_gain_db.toFixed(1)} dB | WB ${b.wideband_dbfs.toFixed(1)} dBFS | Ch ${b.channel_dbfs.toFixed(1)} dBFS | Clip ${b.adc_clip_pct.toFixed(1)}% — ${b.environment_label}. ${b.notes || ''}`;
     }
   }
 
@@ -1969,7 +2153,7 @@
     for (const ev of rows) {
       const tr = document.createElement('tr');
       const cls = (ev.type === 'ip_blocked' || ev.type === 'vuln_probe' || ev.type === 'login_fail' || ev.type === 'gps_anomaly' || ev.type === 'health_fault') ? 'b-err'
-        : (ev.type === 'config_changed' || ev.type === 'gain_changed' || ev.type === 'defaults_reset' || ev.type === 'repeater_tx' || ev.type === 'audit_cleared' || ev.type === 'password_changed' || ev.type === 'user_deleted' || ev.type === 'digital_interference') ? 'b-warn'
+        : (ev.type === 'config_changed' || ev.type === 'gain_changed' || ev.type === 'defaults_reset' || ev.type === 'repeater_tx' || ev.type === 'voter_switch' || ev.type === 'voter_watchdog_policy' || ev.type === 'audit_cleared' || ev.type === 'password_changed' || ev.type === 'user_deleted' || ev.type === 'digital_interference') ? 'b-warn'
         : (ev.type === 'login_ok' || ev.type === 'user_created' || ev.type === 'gps_locked' || ev.type === 'email_test' || ev.type === 'email_digest' || ev.type === 'webhook_test' || ev.type === 'audio_check') ? 'b-ok' : 'b-info';
       const ts = (ev.timestamp || '').replace('T', ' ').slice(0, 19);
       const td1 = document.createElement('td'); td1.textContent = ts;
@@ -1995,11 +2179,162 @@
     }
   }
 
+  let wdLastData = null, wdPollTimer = null;
+
+  function renderWatchdogUI(data) {
+    wdLastData = data;
+    const isAdmin = !!(auth.authenticated && (auth.role === 'admin' || !auth.auth_enabled));
+    $('wdPairWrap').classList.toggle('hidden', !isAdmin);
+    const monBar = $('monWatchdogBar');
+
+    if (!data || !data.configured) {
+      $('wdStatusBadge').className = 'badge b-info';
+      $('wdStatusBadge').textContent = 'Not Paired';
+      $('wdStatusDetail').textContent = 'Set the Watchdog Control URL and shared API key below to monitor and switch between SDR Voter and Hardware RTCM.';
+      $('wdSwitchBtns').classList.add('hidden');
+      $('wdAutoFailbackWrap').classList.add('hidden');
+      monBar.classList.add('hidden');
+      return;
+    }
+
+    $('wdSwitchBtns').classList.remove('hidden');
+    if (!data.reachable || !data.status) {
+      const errMsg = data.error || 'Watchdog unreachable';
+      $('wdStatusBadge').className = 'badge b-err';
+      $('wdStatusBadge').textContent = 'Watchdog Unreachable';
+      $('wdStatusDetail').textContent = `${data.watchdog_url}: ${errMsg}`;
+      $('wdAutoFailbackWrap').classList.add('hidden');
+      $('btnSwitchSDR').disabled = false;
+      $('btnSwitchRTCM').disabled = false;
+      monBar.classList.toggle('hidden', !auth.authenticated);
+      $('monWdBadge').className = 'badge b-err';
+      $('monWdBadge').textContent = 'Watchdog Unreachable';
+      $('monWdSub').textContent = errMsg;
+      $('btnMonSwitchRx').disabled = true;
+      return;
+    }
+
+    const st = data.status;
+    const pri = st.primary_client || 'SDR';
+    const bkp = st.backup_client || 'RTCM';
+    const isPrimary = st.active_mode === 'primary';
+    const isBackup = st.active_mode === 'backup';
+    const isManual = st.override === 'manual_backup';
+    const autoFb = st.auto_failback !== false;
+    const connStr = st.active_client_connected === true ? 'Connected' : (st.active_client_connected === false ? 'Disconnected' : 'Unknown');
+
+    $('wdAutoFailbackWrap').classList.remove('hidden');
+    $('chkAutoFailback').checked = autoFb;
+    $('chkAutoFailback').disabled = !isAdmin;
+    const soakMin = Math.max(1, Math.round((st.failback_healthy_sec || 300) / 60));
+    $('wdAutoFailbackDesc').textContent = autoFb
+      ? `(returns after ${soakMin} min healthy when idle${isAdmin ? '' : ' · admin only'})`
+      : `(OFF — stays on ${bkp} after failover until switched manually${isAdmin ? '' : ' · admin only'})`;
+    let dtTxt = '';
+    if (st.sdr_online === false && st.current_downtime_sec > 0) {
+      const m = Math.floor(st.current_downtime_sec / 60), s = st.current_downtime_sec % 60;
+      dtTxt = `SDR currently offline: ${m > 0 ? m + 'm ' : ''}${s}s`;
+    } else if (st.last_downtime_human) {
+      const when = st.last_downtime_at ? new Date(st.last_downtime_at).toLocaleString() : '';
+      dtTxt = `Last SDR downtime: ${st.last_downtime_human}${when ? ' (' + when + ')' : ''}`;
+    } else {
+      dtTxt = 'No SDR outages recorded';
+    }
+    $('wdDowntimeHint').textContent = dtTxt;
+
+    $('btnSwitchSDR').textContent = `Use SDR Voter (${pri} · Auto Failover)`;
+    $('btnSwitchRTCM').textContent = `Switch to Hardware RTCM (${bkp})`;
+    $('btnSwitchSDR').disabled = isPrimary && !isManual;
+    $('btnSwitchRTCM').disabled = isBackup && isManual;
+
+    let badgeCls = 'b-info', badgeTxt = `Active: ${st.active_client || st.active_mode}`, subTxt = '';
+    if (st.paused) {
+      badgeCls = 'b-warn';
+      badgeTxt = `${st.active_client} (Watchdog Paused)`;
+    } else if (isPrimary) {
+      badgeCls = st.active_client_connected === false ? 'b-err' : 'b-ok';
+      badgeTxt = `${pri} (SDR Voter) · Auto Failover`;
+      subTxt = `Asterisk: ${connStr}${autoFb ? '' : ' · Auto-failback OFF'}`;
+    } else if (isBackup && isManual) {
+      badgeCls = 'b-warn';
+      badgeTxt = `${bkp} (Hardware RTCM) · Manual Hold`;
+      subTxt = `Asterisk: ${connStr} · Auto-failback paused`;
+    } else if (isBackup) {
+      badgeCls = 'b-warn';
+      badgeTxt = `${bkp} (Hardware RTCM) · Failover Active`;
+      const rem = Math.max(0, (st.failback_healthy_sec || 300) - (st.failback_elapsed_sec || 0));
+      subTxt = autoFb
+        ? (st.failback_elapsed_sec > 0 ? `Auto-failback in ${Math.floor(rem / 60)}m ${rem % 60}s` : 'Waiting for SDR healthy soak')
+        : 'Auto-failback OFF (manual switch required)';
+    }
+
+    $('wdStatusBadge').className = `badge ${badgeCls}`;
+    $('wdStatusBadge').textContent = badgeTxt;
+    const parts = [`Node ${st.node || ''} (${st.instance || ''})`, subTxt];
+    if (st.last_reason) parts.push(`Last event: ${st.last_reason}`);
+    $('wdStatusDetail').textContent = parts.filter(Boolean).join(' · ');
+
+    monBar.classList.toggle('hidden', !auth.authenticated);
+    $('monWdBadge').className = `badge ${badgeCls}`;
+    $('monWdBadge').textContent = badgeTxt;
+    $('monWdSub').textContent = subTxt;
+    $('btnMonSwitchRx').disabled = false;
+    $('btnMonSwitchRx').dataset.target = isPrimary ? 'backup' : 'primary';
+    $('btnMonSwitchRx').textContent = isPrimary ? `Switch to RTCM (${bkp})` : `Switch to SDR (${pri})`;
+    $('btnMonSwitchRx').className = isPrimary ? '' : 'primary';
+  }
+
+  async function refreshWatchdogStatus() {
+    if (!auth.authenticated) return;
+    try {
+      const resp = await fetch('/api/voter/watchdog');
+      if (!resp.ok) return;
+      renderWatchdogUI(await resp.json());
+    } catch (_) {}
+  }
+
+  async function triggerWatchdogSwitch(target) {
+    const pri = (wdLastData && wdLastData.status && wdLastData.status.primary_client) || 'SDR Voter';
+    const bkp = (wdLastData && wdLastData.status && wdLastData.status.backup_client) || 'Hardware RTCM';
+    const msg = target === 'backup'
+      ? `Switch site receiver to Hardware RTCM (${bkp})?\n\nAuto-failback will pause and stay on ${bkp} until you switch back to ${pri}.`
+      : `Switch site receiver back to SDR Voter (${pri}) and resume automatic failover protection?`;
+    if (!confirm(msg)) return;
+    showError('');
+    $('btnSwitchSDR').disabled = true;
+    $('btnSwitchRTCM').disabled = true;
+    $('btnMonSwitchRx').disabled = true;
+    try {
+      const resp = await fetch('/api/voter/watchdog/switch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target }),
+      });
+      const d = await resp.json();
+      if (!resp.ok) {
+        showError('Receiver switch failed: ' + (d.error || resp.statusText));
+        await refreshWatchdogStatus();
+        return;
+      }
+      renderWatchdogUI(d);
+    } catch (e) {
+      showError('Receiver switch error: ' + String(e));
+      await refreshWatchdogStatus();
+    }
+  }
+
   async function loadProtectedConsole() {
     if (!auth.authenticated || configLoaded) return;
-    const [pResp, sResp] = await Promise.all([fetch('/api/presets'), fetch('/api/state')]);
+    const [pResp, sResp, vResp] = await Promise.all([
+      fetch('/api/presets'),
+      fetch('/api/state'),
+      fetch('/api/parrot/voices').catch(() => null),
+    ]);
     if (!pResp.ok || !sResp.ok) return;
     const pData = await pResp.json(), sData = await sResp.json();
+    if (vResp && vResp.ok) {
+      renderVoiceCatalog(await vResp.json());
+    }
     renderPresetDropdown(pData.presets);
     const cSel = $('ctcssSelect'); cSel.innerHTML = '<option value="0">None (Carrier / Noise Squelch Only)</option>';
     for (const tone of pData.ctcss_tones) {
@@ -2011,6 +2346,9 @@
     updateUI(sData.state);
     configLoaded = true;
     searchBundledRepeaters(true);
+    await refreshWatchdogStatus();
+    if (wdPollTimer) clearInterval(wdPollTimer);
+    wdPollTimer = setInterval(refreshWatchdogStatus, 10000);
   }
 
   async function refreshAuthAndBoot() {
@@ -2036,6 +2374,8 @@
     if (auth.authenticated) {
       await loadProtectedConsole();
     } else {
+      if (wdPollTimer) { clearInterval(wdPollTimer); wdPollTimer = null; }
+      $('monWatchdogBar').classList.add('hidden');
       const pub = await (await fetch('/api/public/state')).json();
       updateTelemetryCommon(pub);
     }
@@ -2049,7 +2389,69 @@
   $('btnLogout').addEventListener('click', async () => {
     await fetch('/api/auth/logout', { method: 'POST' });
     configLoaded = false;
+    if (wdPollTimer) { clearInterval(wdPollTimer); wdPollTimer = null; }
+    $('monWatchdogBar').classList.add('hidden');
     await refreshAuthAndBoot();
+  });
+
+  $('btnSwitchSDR').addEventListener('click', () => triggerWatchdogSwitch('primary'));
+  $('btnSwitchRTCM').addEventListener('click', () => triggerWatchdogSwitch('backup'));
+  $('btnMonSwitchRx').addEventListener('click', () => {
+    const tgt = $('btnMonSwitchRx').dataset.target;
+    if (tgt) triggerWatchdogSwitch(tgt);
+  });
+  $('btnRefreshWatchdog').addEventListener('click', refreshWatchdogStatus);
+  $('chkAutoFailback').addEventListener('change', async () => {
+    const chk = $('chkAutoFailback');
+    const desired = !!chk.checked;
+    showError('');
+    chk.disabled = true;
+    try {
+      const resp = await fetch('/api/voter/watchdog/policy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auto_failback: desired }),
+      });
+      const d = await resp.json();
+      if (!resp.ok) {
+        chk.checked = !desired;
+        showError('Failed to update watchdog auto-failback: ' + (d.error || resp.statusText));
+        await refreshWatchdogStatus();
+        return;
+      }
+      renderWatchdogUI(d);
+    } catch (e) {
+      chk.checked = !desired;
+      showError('Failed to update watchdog auto-failback: ' + String(e));
+      await refreshWatchdogStatus();
+    }
+  });
+  $('btnSaveWatchdogPair').addEventListener('click', async () => {
+    showError('');
+    $('wdPairMsg').textContent = 'Saving & testing pairing...';
+    try {
+      const resp = await fetch('/api/voter/watchdog/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          watchdog_url: $('voterWatchdogUrl').value.trim(),
+          watchdog_api_key: $('voterWatchdogKey').value.trim(),
+        }),
+      });
+      const d = await resp.json();
+      if (!resp.ok) {
+        $('wdPairMsg').textContent = '';
+        showError('Watchdog pairing failed: ' + (d.error || resp.statusText));
+        return;
+      }
+      $('voterWatchdogKey').value = '';
+      if (d.config) currentCfg = d.config;
+      renderWatchdogUI(d);
+      $('wdPairMsg').textContent = d.reachable ? 'Paired & connected!' : (d.configured ? `Saved (${d.error || 'unreachable'})` : 'Watchdog pairing cleared.');
+    } catch (e) {
+      $('wdPairMsg').textContent = '';
+      showError('Watchdog pairing error: ' + String(e));
+    }
   });
 
   $('btnCreateUser').addEventListener('click', async () => {
@@ -2100,6 +2502,7 @@
     applyExperimentalVisibility();
   });
   $('sdrBackend').addEventListener('change', () => { updateBackendVisibility(); updateVoterHint(); });
+  $('sampleRate').addEventListener('change', () => updateChannelBWState(null));
   $('voterEnabled').addEventListener('change', updateVoterHint);
   $('voterHost').addEventListener('input', updateVoterHint);
   $('voterClientPass').addEventListener('input', updateVoterHint);
@@ -2147,7 +2550,7 @@
     const resp = await fetch('/api/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ config: cfg }) });
     const data = await resp.json();
     if (!resp.ok) { showError(data.error || 'Failed to start'); return; }
-    currentCfg = data.config; updateUI(data.state);
+    currentCfg = data.config; updateChannelBWState(data.config.dsp.channel_bw_hz); updateUI(data.state);
   });
   $('btnStop').addEventListener('click', async () => { showError(''); const d = await (await fetch('/api/stop', { method: 'POST' })).json(); updateUI(d.state); });
   $('btnRecord').addEventListener('click', async () => updateUI(await (await fetch(recording ? '/api/capture/stop' : '/api/capture/start', { method: 'POST' })).json()));
@@ -2233,7 +2636,8 @@
 
   $('btnCalibrateRF').addEventListener('click', async () => {
     showError(''); $('btnCalibrateRF').disabled = true; $('btnCalibrateLive').disabled = true;
-    $('rfBaselineText').textContent = 'Probing idle RF environment across gain steps up to 40.2 dB (do not transmit)...';
+    $('rfBaselineText').classList.remove('hidden');
+    $('rfBaselineText').textContent = 'Sweeping idle RF environment across R820T gain steps (~12–15s, do not transmit)...';
     try {
       const resp = await fetch('/api/rf/calibrate', { method: 'POST' });
       const d = await resp.json();
@@ -2244,7 +2648,7 @@
 
   $('btnCalibrateLive').addEventListener('click', async () => {
     showError(''); $('btnCalibrateRF').disabled = true; $('btnCalibrateLive').disabled = true;
-    $('liveCalibText').classList.remove('hidden'); $('liveCalibText').textContent = '⏳ Waiting for live TX... Key up and speak for 4–6 seconds!';
+    $('liveCalibText').classList.remove('hidden'); $('liveCalibText').textContent = '⏳ Waiting for live TX... Key up and speak normally for 6–10 seconds!';
     try {
       const resp = await fetch('/api/rf/calibrate-live', { method: 'POST' });
       const d = await resp.json();
@@ -2614,11 +3018,426 @@
     }
   });
 
+  const PARROT_LEVEL_META = [
+    { key: 'very_low', label: 'Very Low', cfgKey: 'phrase_very_low' },
+    { key: 'low', label: 'Low', cfgKey: 'phrase_low' },
+    { key: 'pretty_good', label: 'Pretty Good', cfgKey: 'phrase_pretty_good' },
+    { key: 'normal', label: 'Normal', cfgKey: 'phrase_normal' },
+    { key: 'little_high', label: 'Hot', cfgKey: 'phrase_little_high' },
+    { key: 'too_hot', label: 'Way Too Hot', cfgKey: 'phrase_too_hot' },
+  ];
+  let voiceCatalog = null;
+  let lastPreviewObjURL = null;
+
+  function buildPhraseEditorRows() {
+    const wrap = $('parrotPhraseRows');
+    if (!wrap || wrap.childElementCount > 0) return;
+    for (const meta of PARROT_LEVEL_META) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:grid;grid-template-columns:96px 1fr auto auto;gap:6px;align-items:center;';
+      const lbl = document.createElement('span');
+      lbl.textContent = meta.label;
+      lbl.style.cssText = 'font-size:0.75rem;color:var(--muted);font-weight:600;';
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.id = `phrase_${meta.key}`;
+      inp.maxLength = 240;
+      inp.style.cssText = 'font-size:0.78rem;padding:4px 7px;min-height:28px;';
+      inp.addEventListener('input', () => {
+        if ($('parrotPreset').value !== 'custom') {
+          $('parrotPreset').value = 'custom';
+          updateParrotVoiceHint();
+        }
+      });
+      const btnPC = document.createElement('button');
+      btnPC.type = 'button';
+      btnPC.textContent = '▶ PC';
+      btnPC.title = `Preview "${meta.label}" on PC speaker`;
+      btnPC.style.cssText = 'padding:2px 7px;min-height:28px;font-size:0.72rem;';
+      btnPC.addEventListener('click', () => previewParrotPrompt(meta.key));
+      const btnTX = document.createElement('button');
+      btnTX.type = 'button';
+      btnTX.className = 'btn-phrase-tx';
+      btnTX.textContent = '📡 TX';
+      btnTX.title = `Transmit "${meta.label}" over repeater TX`;
+      btnTX.style.cssText = 'padding:2px 7px;min-height:28px;font-size:0.72rem;';
+      btnTX.addEventListener('click', () => txParrotPrompt(meta.key));
+      row.append(lbl, inp, btnPC, btnTX);
+      wrap.appendChild(row);
+    }
+  }
+  buildPhraseEditorRows();
+
+  function renderVoiceCatalog(cat) {
+    voiceCatalog = cat;
+    const pSel = $('parrotPreset');
+    const prevPreset = pSel.value || 'proper';
+    if (cat && Array.isArray(cat.presets) && cat.presets.length) {
+      pSel.innerHTML = '';
+      for (const p of cat.presets) {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.label;
+        pSel.appendChild(opt);
+      }
+      if ([...pSel.options].some(o => o.value === prevPreset)) pSel.value = prevPreset;
+    }
+    const eSel = $('parrotVoiceEngine');
+    const prevEng = eSel.value || 'auto';
+    eSel.innerHTML = '<option value="auto">Auto (Best Available)</option>';
+    if (cat && Array.isArray(cat.engines)) {
+      for (const eng of cat.engines) {
+        const opt = document.createElement('option');
+        opt.value = eng.id;
+        opt.textContent = eng.available ? eng.label : `${eng.label} (not installed)`;
+        opt.disabled = !eng.available;
+        eSel.appendChild(opt);
+      }
+    }
+    if ([...eSel.options].some(o => o.value === prevEng && !o.disabled)) {
+      eSel.value = prevEng;
+    } else {
+      eSel.value = 'auto';
+    }
+    populateVoiceProfiles(eSel.value, $('parrotVoiceProfile').value || 'us_female');
+    renderVoiceEngineBadges(cat);
+    updateParrotVoiceHint();
+  }
+
+  function renderVoiceEngineBadges(cat) {
+    const wrap = $('parrotEngineList');
+    if (!wrap || !cat || !Array.isArray(cat.engines)) return;
+    wrap.innerHTML = '';
+    const isAdmin = !auth.auth_enabled || auth.role === 'admin';
+    for (const eng of cat.engines) {
+      if (eng.id === 'builtin') continue;
+      const chip = document.createElement('div');
+      chip.style.cssText = 'display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border:1px solid var(--border);border-radius:6px;font-size:0.74rem;background:rgba(255,255,255,0.03);';
+      const name = document.createElement('span');
+      name.textContent = eng.label;
+      chip.appendChild(name);
+      if (eng.available) {
+        const ok = document.createElement('span');
+        ok.textContent = '✓ Ready';
+        ok.style.cssText = 'color:var(--ok);font-weight:600;';
+        chip.appendChild(ok);
+      } else if (eng.can_install && isAdmin) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = eng.install_action === 'download' ? '⬇ Download' : '⬇ Install';
+        btn.title = eng.install_hint || `Install ${eng.label}`;
+        btn.style.cssText = 'padding:2px 7px;min-height:22px;font-size:0.71rem;';
+        btn.addEventListener('click', () => installVoiceEngine(eng, btn));
+        chip.appendChild(btn);
+      } else {
+        const na = document.createElement('span');
+        na.textContent = 'Not installed';
+        na.style.color = 'var(--muted)';
+        chip.appendChild(na);
+      }
+      wrap.appendChild(chip);
+    }
+  }
+
+  async function installVoiceEngine(eng, btn) {
+    showError('');
+    const st = $('parrotInstallStatus');
+    btn.disabled = true;
+    const origTxt = btn.textContent;
+    btn.textContent = eng.install_action === 'download' ? 'Downloading...' : 'Installing...';
+    st.classList.remove('hidden');
+    st.style.color = 'var(--accent)';
+    st.textContent = eng.install_action === 'download'
+      ? `Downloading ${eng.label} and studio voice models (this may take ~30–60s)...`
+      : `Installing ${eng.label}...`;
+    try {
+      const resp = await fetch('/api/admin/parrot/install-engine', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ engine: eng.id }),
+      });
+      const d = await resp.json();
+      if (d.catalog) renderVoiceCatalog(d.catalog);
+      if (!resp.ok) {
+        st.style.color = 'var(--warn)';
+        st.innerHTML = '';
+        const msgSpan = document.createElement('span');
+        msgSpan.textContent = d.error || `Failed to install ${eng.label}`;
+        st.appendChild(msgSpan);
+        if (d.manual_cmd) {
+          const code = document.createElement('code');
+          code.textContent = ' ' + d.manual_cmd + ' ';
+          code.style.marginLeft = '6px';
+          const copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.textContent = '📋 Copy';
+          copyBtn.style.cssText = 'padding:1px 6px;min-height:22px;font-size:0.7rem;margin-left:6px;';
+          copyBtn.addEventListener('click', () => {
+            navigator.clipboard.writeText(d.manual_cmd).then(() => { copyBtn.textContent = '✓ Copied'; });
+          });
+          st.append(code, copyBtn);
+        }
+        return;
+      }
+      st.style.color = 'var(--ok)';
+      st.textContent = `✓ ${d.message || eng.label + ' installed!'}`;
+      // Auto-select newly installed engine & first voice profile and apply live
+      if ([...$('parrotVoiceEngine').options].some(o => o.value === eng.id && !o.disabled)) {
+        $('parrotVoiceEngine').value = eng.id;
+        populateVoiceProfiles(eng.id, '');
+        saveParrotLive('Voice engine installed & active');
+      }
+    } catch (e) {
+      st.style.color = 'var(--warn)';
+      st.textContent = 'Install request error: ' + String(e);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origTxt;
+    }
+  }
+
+  function readParrotFormObject() {
+    const pcd = parseInt($('parrotCooldownSec').value, 10);
+    const pspd = parseFloat($('parrotVoiceSpeed').value);
+    const ph = readPhraseInputs();
+    return {
+      enabled: $('parrotEnabled').checked,
+      dtmf_code: ($('parrotDTMFCode').value || '*55').trim().toUpperCase(),
+      playback_audio: $('parrotPlayback').checked,
+      cooldown_sec: isNaN(pcd) ? 15 : pcd,
+      max_record_sec: parseInt($('parrotMaxRecSec').value, 10) || 12,
+      preset: $('parrotPreset').value || 'proper',
+      voice_engine: $('parrotVoiceEngine').value || 'auto',
+      voice_profile: $('parrotVoiceProfile').value || '',
+      voice_speed: isNaN(pspd) ? 1.0 : pspd,
+      phrase_very_low: ph.very_low,
+      phrase_low: ph.low,
+      phrase_pretty_good: ph.pretty_good,
+      phrase_normal: ph.normal,
+      phrase_little_high: ph.little_high,
+      phrase_too_hot: ph.too_hot,
+    };
+  }
+
+  let parrotSaveTimer = null;
+  async function saveParrotLive(label) {
+    if (!configLoaded) return;
+    const stEl = $('parrotSaveStatus');
+    const payload = readParrotFormObject();
+    try {
+      const resp = await fetch('/api/parrot/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const d = await resp.json();
+      if (!resp.ok) {
+        showError(d.error || 'Failed to apply parrot settings');
+        return;
+      }
+      if (d.config) currentCfg = d.config;
+      if (d.state) updateUI(d.state);
+      if (stEl) {
+        stEl.textContent = `✓ ${label || 'Saved & applied live to *55'} (${payload.preset} · ${payload.voice_profile || payload.voice_engine})`;
+        stEl.classList.remove('hidden');
+        clearTimeout(parrotSaveTimer);
+        parrotSaveTimer = setTimeout(() => stEl.classList.add('hidden'), 4500);
+      }
+    } catch (e) {
+      showError('Live parrot update failed: ' + String(e));
+    }
+  }
+
+  function populateVoiceProfiles(engineId, preferredProfile) {
+    const profSel = $('parrotVoiceProfile');
+    profSel.innerHTML = '';
+    const engines = (voiceCatalog && voiceCatalog.engines) || [];
+    let list = [];
+    if (engineId === 'auto') {
+      for (const eng of engines) {
+        if (!eng.available || !Array.isArray(eng.profiles)) continue;
+        for (const pr of eng.profiles) {
+          list.push(pr);
+        }
+      }
+    } else {
+      const found = engines.find(e => e.id === engineId);
+      if (found && Array.isArray(found.profiles)) list = found.profiles;
+    }
+    if (!list.length) {
+      list = [{ id: 'us_female', label: 'US English — Studio Clear (Built-in)' }];
+    }
+    for (const pr of list) {
+      const opt = document.createElement('option');
+      opt.value = pr.id;
+      opt.textContent = pr.label || pr.id;
+      profSel.appendChild(opt);
+    }
+    if (preferredProfile && [...profSel.options].some(o => o.value === preferredProfile)) {
+      profSel.value = preferredProfile;
+    }
+  }
+
+  function presetPhrasesFor(presetId) {
+    if (voiceCatalog && Array.isArray(voiceCatalog.presets)) {
+      const found = voiceCatalog.presets.find(p => p.id === presetId);
+      if (found && found.phrases) return found.phrases;
+    }
+    return {
+      very_low: 'Your audio level is very low.',
+      low: 'Your audio level is low.',
+      pretty_good: 'Your audio level is pretty good.',
+      normal: 'Your audio level is normal.',
+      little_high: 'Your audio level is hot.',
+      too_hot: 'Your audio level is way too hot.',
+    };
+  }
+
+  function populatePhraseInputs(presetId, parrotCfg) {
+    buildPhraseEditorRows();
+    const base = presetPhrasesFor(presetId === 'custom' ? 'proper' : presetId);
+    for (const meta of PARROT_LEVEL_META) {
+      const el = $(`phrase_${meta.key}`);
+      if (!el) continue;
+      if (presetId === 'custom' && parrotCfg && parrotCfg[meta.cfgKey]) {
+        el.value = parrotCfg[meta.cfgKey];
+      } else {
+        el.value = base[meta.key] || '';
+      }
+    }
+    if (voiceCatalog && Array.isArray(voiceCatalog.presets)) {
+      const found = voiceCatalog.presets.find(p => p.id === presetId);
+      if (found && $('parrotPresetDesc')) $('parrotPresetDesc').textContent = found.description;
+    }
+  }
+
+  function readPhraseInputs() {
+    const out = {};
+    for (const meta of PARROT_LEVEL_META) {
+      const el = $(`phrase_${meta.key}`);
+      out[meta.key] = el ? el.value.trim() : '';
+    }
+    return out;
+  }
+
+  function updateParrotVoiceHint() {
+    const el = $('parrotVoiceHint');
+    if (!el || !voiceCatalog) return;
+    const preset = $('parrotPreset').value || 'proper';
+    const eng = $('parrotVoiceEngine').value || 'auto';
+    if (preset === 'custom' && !voiceCatalog.custom_ready) {
+      el.textContent = voiceCatalog.install_hint || 'Install a local TTS engine (pico2wave or espeak-ng) to speak custom phrases.';
+      el.style.color = 'var(--warn)';
+      el.classList.remove('hidden');
+    } else if (preset === 'custom' && eng === 'builtin') {
+      el.textContent = 'Custom phrases require Voice Engine = Auto or a host TTS engine (not Built-in Studio).';
+      el.style.color = 'var(--warn)';
+      el.classList.remove('hidden');
+    } else if (voiceCatalog.install_hint && !voiceCatalog.custom_ready) {
+      el.textContent = voiceCatalog.install_hint;
+      el.style.color = 'var(--muted)';
+      el.classList.remove('hidden');
+    } else {
+      el.classList.add('hidden');
+    }
+  }
+
+  function currentParrotPromptPayload(level) {
+    const preset = $('parrotPreset').value || 'proper';
+    const voice_engine = $('parrotVoiceEngine').value || 'auto';
+    const voice_profile = $('parrotVoiceProfile').value || '';
+    const voice_speed = parseFloat($('parrotVoiceSpeed').value) || 1.0;
+    const inp = $(`phrase_${level}`);
+    const text = (preset === 'custom' && inp) ? inp.value.trim() : '';
+    return { level, preset, voice_engine, voice_profile, voice_speed, text };
+  }
+
+  async function previewParrotPrompt(level) {
+    showError('');
+    try {
+      const resp = await fetch('/api/audio/prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(currentParrotPromptPayload(level)),
+      });
+      if (!resp.ok) {
+        const d = await resp.json().catch(() => ({}));
+        showError(d.error || 'Voice prompt synthesis failed');
+        return;
+      }
+      const blob = await resp.blob();
+      if (lastPreviewObjURL) URL.revokeObjectURL(lastPreviewObjURL);
+      lastPreviewObjURL = URL.createObjectURL(blob);
+      const el = $('promptPreviewAudio');
+      el.src = lastPreviewObjURL;
+      el.play().catch(e => showError('Audio preview blocked by browser: ' + String(e)));
+    } catch (e) {
+      showError('Voice preview error: ' + String(e));
+    }
+  }
+
+  async function txParrotPrompt(level) {
+    showError('');
+    const resp = await fetch('/api/audio/prompt/play', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(currentParrotPromptPayload(level)),
+    });
+    const d = await resp.json();
+    if (!resp.ok) { showError(d.error || 'Repeater voice test failed'); return; }
+    updateUI(d);
+  }
+
+  $('parrotPreset').addEventListener('change', () => {
+    const preset = $('parrotPreset').value || 'proper';
+    if (preset !== 'custom') {
+      populatePhraseInputs(preset, currentCfg.parrot || {});
+    } else {
+      $('parrotPhraseEditor').classList.remove('hidden');
+    }
+    updateParrotVoiceHint();
+    saveParrotLive('Tone preset applied live');
+  });
+
+  $('parrotVoiceEngine').addEventListener('change', () => {
+    populateVoiceProfiles($('parrotVoiceEngine').value, '');
+    updateParrotVoiceHint();
+    saveParrotLive('Voice engine applied live');
+  });
+
+  $('parrotVoiceProfile').addEventListener('change', () => {
+    updateParrotVoiceHint();
+    saveParrotLive('Voice profile applied live');
+  });
+
+  $('parrotVoiceSpeed').addEventListener('input', () => {
+    const v = parseFloat($('parrotVoiceSpeed').value) || 1.0;
+    $('parrotSpeedVal').textContent = `${v.toFixed(2)}x`;
+  });
+  $('parrotVoiceSpeed').addEventListener('change', () => {
+    saveParrotLive('Voice speed applied live');
+  });
+
+  for (const id of ['parrotEnabled', 'parrotPlayback', 'parrotDTMFCode', 'parrotCooldownSec', 'parrotMaxRecSec']) {
+    $(id).addEventListener('change', () => saveParrotLive('Audio Check settings applied live'));
+  }
+
+  $('btnSaveParrotLive').addEventListener('click', () => saveParrotLive('Voice & Parrot settings saved live'));
+  $('btnSavePhrasesLive').addEventListener('click', () => saveParrotLive('Custom phrases saved & applied live'));
+
+  $('btnTogglePhraseEditor').addEventListener('click', () => {
+    const ed = $('parrotPhraseEditor');
+    const opening = ed.classList.contains('hidden');
+    ed.classList.toggle('hidden', !opening);
+    $('btnTogglePhraseEditor').textContent = opening ? '✕ Hide Phrase Editor' : '✎ Edit Phrases';
+  });
+
   $('btnPreviewPrompt').addEventListener('click', () => {
-    const level = $('promptPreviewSel').value || 'normal';
-    const el = $('promptPreviewAudio');
-    el.src = `/api/audio/prompt?level=${encodeURIComponent(level)}&_=${Date.now()}`;
-    el.play().catch(e => showError('Audio preview blocked by browser: ' + String(e)));
+    previewParrotPrompt($('promptPreviewSel').value || 'normal');
+  });
+
+  $('btnTxPrompt').addEventListener('click', () => {
+    txParrotPrompt($('promptPreviewSel').value || 'normal');
   });
 
   // Spectrum vs Waterfall vertical split (draggable handle + Layout dropdown)

@@ -57,9 +57,10 @@ type Squelch struct {
 	smoothInit      bool
 
 	// Dual-timescale ~60 ms quieting history for instant-unkey COR closure on strong signals.
-	quietHist      [3]float64
-	quietHistPos   int
-	quietHistCount int
+	quietHist       [3]float64
+	quietHistPos    int
+	quietHistCount  int
+	noisyUnkeyCount int
 
 	// Dedicated RSSI noise estimator with key-up fast-seed and speech-gated BEW hold.
 	rssiNoiseDB float64
@@ -93,8 +94,26 @@ func (s *Squelch) ResetNoiseFloor() {
 	s.rssiInit = false
 	s.quietHistCount = 0
 	s.quietHistPos = 0
+	s.noisyUnkeyCount = 0
 	s.bewCooldown = 0
 	s.noiseFloorDB = -2.0
+}
+
+// UpdateThresholds hot-updates carrier/quieting/hang thresholds without resetting noise floor tracking.
+func (s *Squelch) UpdateThresholds(cfg config.SquelchConfig) {
+	s.cfg.CarrierOpenDBFS = cfg.CarrierOpenDBFS
+	s.cfg.CarrierCloseDBFS = cfg.CarrierCloseDBFS
+	s.cfg.QuietingOpenDB = cfg.QuietingOpenDB
+	s.cfg.QuietingCloseDB = cfg.QuietingCloseDB
+	s.cfg.QuietingMaxDB = cfg.QuietingMaxDB
+	if cfg.HangMs > 0 {
+		s.cfg.HangMs = cfg.HangMs
+		hf := (cfg.HangMs + 19) / 20
+		if hf < 1 {
+			hf = 1
+		}
+		s.hangFrames = hf
+	}
 }
 
 // Update advances squelch state by one 20 ms frame (convenience wrapper without sub-frame/BEW inputs).
@@ -117,6 +136,13 @@ func (s *Squelch) UpdateDetailed(in SquelchInput) SquelchState {
 	maxSubNoiseDB := noisePowerDB
 	if in.HasSubNoise && in.MaxSubNoiseDB > maxSubNoiseDB {
 		maxSubNoiseDB = in.MaxSubNoiseDB
+	}
+
+	// Capture prior smoothed carrier before updating so we can distinguish a genuine
+	// RF carrier drop (real unkey) from brief FM voice splatter on a solidly keyed 5W HT.
+	prevCarrierDB := carrierDBFS
+	if s.smoothInit {
+		prevCarrierDB = s.smoothCarrierDB
 	}
 
 	// Light exponential smoothing (tau ~ 40 ms) to suppress single-frame jitter.
@@ -160,7 +186,11 @@ func (s *Squelch) UpdateDetailed(in SquelchInput) SquelchState {
 	if subQuietingDB < 0 {
 		subQuietingDB = 0
 	}
-	rawClean := rawQuietingDB >= s.cfg.QuietingCloseDB && subQuietingDB >= s.cfg.QuietingCloseDB
+	carrierDropped := (prevCarrierDB-carrierDBFS) >= 3.5 || carrierDBFS < s.cfg.CarrierCloseDBFS
+	rawClean := rawQuietingDB >= s.cfg.QuietingCloseDB
+	if carrierDropped {
+		rawClean = rawClean && subQuietingDB >= s.cfg.QuietingCloseDB
+	}
 	if s.cfg.Mode == "carrier" {
 		rawClean = carrierDBFS >= s.cfg.CarrierCloseDBFS
 	}
@@ -212,17 +242,27 @@ func (s *Squelch) UpdateDetailed(in SquelchInput) SquelchState {
 		}
 	} else {
 		// Dual-timescale ("two-stage") closure:
-		// If the signal was strongly quieted ~60 ms ago and instantaneous sub-frame noise
-		// abruptly collapses below close threshold, close COR immediately (clean unkey)
-		// instead of holding COR for the full mobile-flutter hang window.
+		// If the signal was strongly quieted ~60 ms ago and unkeys cleanly, close COR
+		// immediately instead of holding COR for the full mobile-flutter hang window.
+		// Guard against false unkeys during loud speech splatter on a solidly keyed 5W HT:
+		//   - If RF carrier dropped sharply (>= 3.5 dB or below CarrierClose), close on frame 1 (0 ms).
+		//   - If carrier stayed steady (e.g. loud speech peak splashing >5.8 kHz), require 2 full
+		//     consecutive 20 ms noisy frames (40 ms, still well inside the 80 ms STE mute window).
 		minStrong := s.cfg.FastUnkeyMinDB
 		if minStrong <= 0 {
 			minStrong = 16.0
 		}
+		if rawQuietingDB < s.cfg.QuietingCloseDB {
+			s.noisyUnkeyCount++
+		} else {
+			s.noisyUnkeyCount = 0
+		}
+		confirmFastUnkey := (carrierDropped && subQuietingDB < s.cfg.QuietingCloseDB) || s.noisyUnkeyCount >= 2
 		if s.cfg.FastUnkey && s.cfg.Mode != "carrier" && s.quietHistCount >= len(s.quietHist) &&
-			priorQuietDB >= minStrong && subQuietingDB < s.cfg.QuietingCloseDB {
+			priorQuietDB >= minStrong && confirmFastUnkey {
 			s.squelchOpen = false
 			s.hangCount = 0
+			s.noisyUnkeyCount = 0
 			s.smoothNoiseDB = noisePowerDB
 			quietingDB = rawQuietingDB
 			fastUnkeyed = true
@@ -233,6 +273,7 @@ func (s *Squelch) UpdateDetailed(in SquelchInput) SquelchState {
 			if s.hangCount <= 0 {
 				s.squelchOpen = false
 				s.hangCount = 0
+				s.noisyUnkeyCount = 0
 			}
 		}
 	}

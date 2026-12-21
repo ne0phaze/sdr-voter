@@ -56,6 +56,7 @@ type Pipeline struct {
 	cfgDSP        config.DSPConfig
 	audioGainBits atomic.Uint64
 	resetSquelch  atomic.Bool
+	calibBypass   atomic.Bool
 	gatedAudio    bool
 
 	iqDecim    *ComplexDecimator
@@ -87,6 +88,7 @@ type Pipeline struct {
 	ctcss       *CTCSSDetector
 	squelch     *Squelch
 	digitalGate *DigitalGate
+	pendingSql  atomic.Pointer[config.SquelchConfig]
 
 	// Squelch-Tail Eliminator (STE) audio delay ring
 	steRing    [steDelayFrames]delayedAudioFrame
@@ -208,6 +210,20 @@ func (p *Pipeline) ResetSquelchNoiseFloor() {
 	p.resetSquelch.Store(true)
 }
 
+// SetCalibrationBypass temporarily opens squelch gating and pauses the experimental digital
+// interference gate during Idle RF Baseline / Live Signal Test sweeps so misconfigured
+// squelch thresholds or gain-step transients never block or chop calibration measurements.
+func (p *Pipeline) SetCalibrationBypass(on bool) {
+	p.calibBypass.Store(on)
+}
+
+// UpdateSquelchConfig hot-applies updated squelch thresholds (e.g. calibrated CarrierOpen/Close
+// or QuietingMax) on the next 20 ms DSP frame without restarting the SDR receiver.
+func (p *Pipeline) UpdateSquelchConfig(sqCfg config.SquelchConfig) {
+	cp := sqCfg
+	p.pendingSql.Store(&cp)
+}
+
 // SetHostAudioFlags dynamically applies AllStarLink chan_voter Payload Type 0 option flags
 // (FlatAudio = bypass de-emphasis, NoPLFilter = bypass sub-audible HPF/notch).
 func (p *Pipeline) SetHostAudioFlags(flatAudio, noPLFilter bool) {
@@ -219,6 +235,15 @@ func (p *Pipeline) SetHostAudioFlags(flatAudio, noPLFilter bool) {
 // ClearHostAudioFlags reverts voice conditioning back to the local TOML DSP settings.
 func (p *Pipeline) ClearHostAudioFlags() {
 	p.hostFlagsActive.Store(false)
+}
+
+// EffectiveDeemphasis reports whether 750 us FM de-emphasis is currently being applied
+// to the 8 kHz voice stream (accounting for both local DSP config and chan_voter host flags).
+func (p *Pipeline) EffectiveDeemphasis() bool {
+	if p.hostFlagsActive.Load() {
+		return !p.hostFlatAudio.Load()
+	}
+	return p.cfgDSP.Deemphasis
 }
 
 // fastAtan2 computes a 5-term minimax polynomial approximation to math.Atan2(y, x)
@@ -428,6 +453,9 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 	curFrame.freqOffHz = (rawMeanSum / float64(n8)) * p.cfgDSP.MaxDeviationHz
 
 	// 6. Update combined carrier + FM quieting ("squaly") + BEW + dual-timescale squelch & RSSI.
+	if nextSq := p.pendingSql.Swap(nil); nextSq != nil {
+		p.squelch.UpdateThresholds(*nextSq)
+	}
 	if p.resetSquelch.Swap(false) {
 		p.squelch.ResetNoiseFloor()
 	}
@@ -439,7 +467,8 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 		VoiceRMS:      voiceBandRMS,
 		CTCSS:         res.CTCSS,
 	})
-	if p.digitalGate != nil && p.digitalGate.Enabled() {
+	calibOpen := p.calibBypass.Load()
+	if !calibOpen && p.digitalGate != nil && p.digitalGate.Enabled() {
 		dg := p.digitalGate.Analyze(p.iq48k[:n48], p.disc48k[:n48], res.Squelch.CarrierPresent, res.Squelch.RawQuietingDB, res.CTCSS)
 		res.Squelch.DigitalModeDetected = dg.Detected
 		res.Squelch.DigitalModeType = dg.Mode
@@ -451,7 +480,7 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 			res.Squelch.RSSI = 0
 		}
 	}
-	curFrame.clean = res.Squelch.RawClean
+	curFrame.clean = res.Squelch.RawClean || calibOpen
 
 	// 7. Squelch-Tail Eliminator (STE): delay audio by 80 ms (4 frames) so instantaneous
 	// unsmoothed unkey noise spikes mute output BEFORE the crash ever reaches the speaker/voter.
@@ -477,7 +506,7 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 		}
 		p.wasUnmuted = true
 	} else {
-		allowAudio := res.Squelch.SquelchOpen && res.Squelch.RawClean && oldest.clean
+		allowAudio := calibOpen || (res.Squelch.SquelchOpen && res.Squelch.RawClean && oldest.clean)
 		if allowAudio {
 			outSamples = oldest.samples
 			if oldest.voicePeakHz > p.voicePeakHoldHz {
@@ -544,12 +573,12 @@ func (p *Pipeline) ProcessFrame(iq []complex64) (FrameResult, error) {
 		p.outPeakHoldHz = 0
 	}
 	if speechActive {
-		// Calibrate voter output deviation directly to the AllStarLink RX Voice Display standard
-		// (chan_simpleusb.c / chan_usbradio.c / RTCM Menu 97):
-		//   apeak = (amax - amin) / 2 in 16-bit PCM counts; 3.0 kHz = 6991/32767 (-13.4 dBFS peak).
-		const aslRef3kHzNorm = (32.0 / 75.0) * (16384.0 / 32767.0)
+		// Calibrate voter output deviation directly to the AllStarLink chan_voter 0 dBm0
+		// full-deviation standard (chan_voter.c ulaw_digital_milliwatt = 22,580/32767 = 0.6891 peak
+		// at max_deviation_hz; 3.0 kHz on a 5.0 kHz channel = 0.4135 peak = -7.7 dBFS).
+		const voterFullDevNorm = 0.6891
 		apeakNorm := (outMax - outMin) * 0.5
-		curOutHz := (apeakNorm / aslRef3kHzNorm) * 3000.0
+		curOutHz := (apeakNorm / voterFullDevNorm) * p.cfgDSP.MaxDeviationHz
 		if curOutHz > p.outPeakHoldHz {
 			p.outPeakHoldHz = curOutHz
 		} else {

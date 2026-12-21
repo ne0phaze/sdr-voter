@@ -106,6 +106,8 @@ type VoterConfig struct {
 	GPSLat          string `json:"gps_lat"`
 	GPSLon          string `json:"gps_lon"`
 	GPSElev         string `json:"gps_elev"`
+	WatchdogURL     string `json:"watchdog_url"`
+	WatchdogAPIKey  string `json:"watchdog_api_key"`
 }
 
 type TelemetryConfig struct {
@@ -162,15 +164,50 @@ type WebhookConfig struct {
 	UserKey   string `json:"user_key"`   // Optional User Key (Pushover)
 }
 
-// ParrotConfig configures the zero-dependency DTMF-triggered Audio Check & Parrot repeater test.
-// Operators dial dtmf_code (e.g. "*55"), speak, and upon unkey sdr-voter speaks one of 6 embedded
-// voice audio-level prompts followed by their clean recorded transmission (with DTMF prefix trimmed).
+// ParrotConfig configures the DTMF-triggered Audio Check & Parrot repeater test.
+// Operators dial dtmf_code (e.g. "*55"), speak, and upon unkey sdr-voter speaks one of 6
+// audio-level prompts (using a built-in tone preset or custom admin phrases) followed by
+// their clean recorded transmission (with DTMF tones stripped).
 type ParrotConfig struct {
-	Enabled       bool   `json:"enabled"`
-	DTMFCode      string `json:"dtmf_code"`      // Trigger code (1-8 chars from 0-9, A-D, *, #; default "*55")
-	PlaybackAudio bool   `json:"playback_audio"` // Play back recorded user audio after speaking level prompt (default true)
-	CooldownSec   int    `json:"cooldown_sec"`   // Minimum seconds between automated parrot replies (default 15)
-	MaxRecordSec  int    `json:"max_record_sec"` // Maximum recorded audio check duration in seconds (default 12)
+	Enabled          bool    `json:"enabled"`
+	DTMFCode         string  `json:"dtmf_code"`          // Trigger code (1-8 chars from 0-9, A-D, *, #; default "*55")
+	PlaybackAudio    bool    `json:"playback_audio"`     // Play back recorded user audio after speaking level prompt (default true)
+	CooldownSec      int     `json:"cooldown_sec"`       // Minimum seconds between automated parrot replies (default 15)
+	MaxRecordSec     int     `json:"max_record_sec"`     // Maximum recorded audio check duration in seconds (default 12)
+	Preset           string  `json:"preset"`             // "proper", "polite", "snarky", "sarcastic", or "custom" (default "proper")
+	VoiceEngine      string  `json:"voice_engine"`       // "auto", "builtin", "pico2wave", "espeak-ng", "espeak", "flite", "piper", "sapi", "say"
+	VoiceProfile     string  `json:"voice_profile"`      // Voice profile ID within selected engine (default "us_female")
+	VoiceSpeed       float64 `json:"voice_speed"`        // Speech speed multiplier [0.7..1.4] (default 1.0)
+	PhraseVeryLow    string  `json:"phrase_very_low"`    // Custom phrase for "very_low" tier
+	PhraseLow        string  `json:"phrase_low"`         // Custom phrase for "low" tier
+	PhrasePrettyGood string  `json:"phrase_pretty_good"` // Custom phrase for "pretty_good" tier
+	PhraseNormal     string  `json:"phrase_normal"`      // Custom phrase for "normal" tier
+	PhraseLittleHigh string  `json:"phrase_little_high"` // Custom phrase for "little_high" ("Hot") tier
+	PhraseTooHot     string  `json:"phrase_too_hot"`     // Custom phrase for "too_hot" ("Way Too Hot") tier
+}
+
+// CustomPhrasesMap returns the non-empty custom phrase overrides keyed by audio level.
+func (p ParrotConfig) CustomPhrasesMap() map[string]string {
+	m := make(map[string]string, 6)
+	if s := strings.TrimSpace(p.PhraseVeryLow); s != "" {
+		m["very_low"] = s
+	}
+	if s := strings.TrimSpace(p.PhraseLow); s != "" {
+		m["low"] = s
+	}
+	if s := strings.TrimSpace(p.PhrasePrettyGood); s != "" {
+		m["pretty_good"] = s
+	}
+	if s := strings.TrimSpace(p.PhraseNormal); s != "" {
+		m["normal"] = s
+	}
+	if s := strings.TrimSpace(p.PhraseLittleHigh); s != "" {
+		m["little_high"] = s
+	}
+	if s := strings.TrimSpace(p.PhraseTooHot); s != "" {
+		m["too_hot"] = s
+	}
+	return m
 }
 
 // Default returns a sane Phase 1 prototype default configuration.
@@ -206,7 +243,7 @@ func Default() Config {
 			AudioGain:      0.8,
 			AudioAGC:       false,
 			TargetDevHz:    2500.0,
-			AGCMaxBoostDB:  6.0,
+			AGCMaxBoostDB:  12.0,
 			AGCMaxCutDB:    10.0,
 		},
 		Squelch: SquelchConfig{
@@ -265,6 +302,10 @@ func Default() Config {
 			PlaybackAudio: true,
 			CooldownSec:   15,
 			MaxRecordSec:  12,
+			Preset:        "proper",
+			VoiceEngine:   "auto",
+			VoiceProfile:  "us_female",
+			VoiceSpeed:    1.0,
 		},
 		Email: EmailConfig{
 			Enabled:                  false,
@@ -437,6 +478,7 @@ func SaveFile(path string, cfg Config, includeSecrets bool) error {
 func FormatTOML(c Config, includeSecrets bool) string {
 	clientPass := ""
 	hostPass := ""
+	watchdogKey := ""
 	emailPass := ""
 	webhookURL := ""
 	webhookToken := ""
@@ -444,6 +486,7 @@ func FormatTOML(c Config, includeSecrets bool) string {
 	if includeSecrets {
 		clientPass = c.Voter.ClientPassword
 		hostPass = c.Voter.HostPassword
+		watchdogKey = c.Voter.WatchdogAPIKey
 		emailPass = c.Email.Password
 		webhookURL = c.Webhook.URL
 		webhookToken = c.Webhook.AuthToken
@@ -527,6 +570,8 @@ tx_buffer_samples = %d
 gps_lat = %q
 gps_lon = %q
 gps_elev = %q
+watchdog_url = %q
+watchdog_api_key = %q
 
 [gps]
 enabled = %t
@@ -548,6 +593,16 @@ dtmf_code = %q
 playback_audio = %t
 cooldown_sec = %d
 max_record_sec = %d
+preset = %q
+voice_engine = %q
+voice_profile = %q
+voice_speed = %.2f
+phrase_very_low = %q
+phrase_low = %q
+phrase_pretty_good = %q
+phrase_normal = %q
+phrase_little_high = %q
+phrase_too_hot = %q
 
 [email]
 enabled = %t
@@ -592,10 +647,13 @@ web_listen = %q
 		c.Squelch.DigitalGate, c.Squelch.DigitalGateSensitivity, c.Squelch.DigitalGateAction,
 		c.Audio.Sink, c.Audio.OutputPath, c.Audio.Gated,
 		c.Voter.Enabled, c.Voter.Host, c.Voter.Port, c.Voter.AltHost, c.Voter.AltPort, clientPass, hostPass, c.Voter.GeneralPurpose, c.Voter.TimingMode,
-		c.Voter.FollowHostFlags, c.Voter.DSCP, c.Voter.TxBufferSamples, c.Voter.GPSLat, c.Voter.GPSLon, c.Voter.GPSElev,
+		c.Voter.FollowHostFlags, c.Voter.DSCP, c.Voter.TxBufferSamples, c.Voter.GPSLat, c.Voter.GPSLon, c.Voter.GPSElev, c.Voter.WatchdogURL, watchdogKey,
 		c.GPS.Enabled, c.GPS.SerialDevice, c.GPS.BaudRate, c.GPS.Protocol, c.GPS.PPSDevice, c.GPS.PPSFallbackSerial,
 		c.GPS.MinSatellites, c.GPS.MaxHDOP, c.GPS.LockAcquireSec, c.GPS.HoldoverSec, c.GPS.TimingOffsetMs, c.GPS.Anomaly24hThreshold,
 		c.Parrot.Enabled, c.Parrot.DTMFCode, c.Parrot.PlaybackAudio, c.Parrot.CooldownSec, c.Parrot.MaxRecordSec,
+		c.Parrot.Preset, c.Parrot.VoiceEngine, c.Parrot.VoiceProfile, c.Parrot.VoiceSpeed,
+		c.Parrot.PhraseVeryLow, c.Parrot.PhraseLow, c.Parrot.PhrasePrettyGood,
+		c.Parrot.PhraseNormal, c.Parrot.PhraseLittleHigh, c.Parrot.PhraseTooHot,
 		c.Email.Enabled, c.Email.SMTPHost, c.Email.SMTPPort, c.Email.TLSMode, c.Email.Username, emailPass, c.Email.From, c.Email.To, c.Email.SubjectPrefix,
 		c.Email.AlertAccountChanges, c.Email.AlertSecurityBlocks, c.Email.AlertGPSAnomalies, c.Email.AlertHealthFaults, c.Email.AlertDigitalInterference,
 		c.Email.DigestEnabled, c.Email.DigestIntervalHours, c.Email.CooldownMinutes,
@@ -1030,6 +1088,18 @@ func (c *Config) applyKey(section, key, raw string) error {
 				return err
 			}
 			c.Voter.GPSElev = s
+		case "watchdog_url":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.WatchdogURL = strings.TrimSpace(s)
+		case "watchdog_api_key":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.WatchdogAPIKey = strings.TrimSpace(s)
 		default:
 			return fmt.Errorf("unknown key %s.%s", section, key)
 		}
@@ -1142,6 +1212,66 @@ func (c *Config) applyKey(section, key, raw string) error {
 				return err
 			}
 			c.Parrot.MaxRecordSec = v
+		case "preset":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Parrot.Preset = strings.ToLower(strings.TrimSpace(s))
+		case "voice_engine":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Parrot.VoiceEngine = strings.ToLower(strings.TrimSpace(s))
+		case "voice_profile":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Parrot.VoiceProfile = strings.TrimSpace(s)
+		case "voice_speed":
+			v, err := parseFloat(raw)
+			if err != nil {
+				return err
+			}
+			c.Parrot.VoiceSpeed = v
+		case "phrase_very_low":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Parrot.PhraseVeryLow = s
+		case "phrase_low":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Parrot.PhraseLow = s
+		case "phrase_pretty_good":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Parrot.PhrasePrettyGood = s
+		case "phrase_normal":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Parrot.PhraseNormal = s
+		case "phrase_little_high":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Parrot.PhraseLittleHigh = s
+		case "phrase_too_hot":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Parrot.PhraseTooHot = s
 		default:
 			return fmt.Errorf("unknown key %s.%s", section, key)
 		}
@@ -1428,6 +1558,19 @@ func (c Config) Validate() error {
 	}
 	if c.Parrot.MaxRecordSec < 0 || c.Parrot.MaxRecordSec > 30 {
 		return fmt.Errorf("parrot.max_record_sec (%d) must be in [0, 30]", c.Parrot.MaxRecordSec)
+	}
+	switch c.Parrot.Preset {
+	case "", "proper", "polite", "snarky", "sarcastic", "custom":
+	default:
+		return fmt.Errorf("invalid parrot.preset %q (expected proper, polite, snarky, sarcastic, or custom)", c.Parrot.Preset)
+	}
+	switch c.Parrot.VoiceEngine {
+	case "", "auto", "builtin", "pico2wave", "espeak-ng", "espeak", "flite", "piper", "sapi", "say":
+	default:
+		return fmt.Errorf("invalid parrot.voice_engine %q", c.Parrot.VoiceEngine)
+	}
+	if c.Parrot.VoiceSpeed < 0 || c.Parrot.VoiceSpeed > 2.0 {
+		return fmt.Errorf("parrot.voice_speed (%.2f) must be in [0.7, 1.4]", c.Parrot.VoiceSpeed)
 	}
 	switch c.Email.TLSMode {
 	case "", "starttls", "smtps", "none":
