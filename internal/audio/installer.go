@@ -27,10 +27,18 @@ type EngineInstallResult struct {
 	Catalog   VoiceCatalog `json:"catalog"`
 }
 
-// ManagedTTSDir returns the persistent per-user directory for downloaded TTS engines & voice models.
+// ManagedTTSDir returns the persistent directory for downloaded TTS engines & voice models.
+// On Linux systemd services running as root (where HOME/XDG_CONFIG_HOME may be unset or ephemeral),
+// it stores models persistently under /var/lib/sdr-voter/tts instead of /tmp.
 func ManagedTTSDir() string {
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		return "/var/lib/sdr-voter/tts"
+	}
 	dir, err := os.UserConfigDir()
 	if err != nil || strings.TrimSpace(dir) == "" {
+		if runtime.GOOS == "linux" {
+			return "/var/lib/sdr-voter/tts"
+		}
 		dir = os.TempDir()
 	}
 	return filepath.Join(dir, "sdr-voter", "tts")
@@ -42,13 +50,21 @@ func managedPiperBin() string {
 	if runtime.GOOS == "windows" {
 		name = "piper.exe"
 	}
-	candidates := []string{
-		filepath.Join(ManagedTTSDir(), "piper", "piper", name),
-		filepath.Join(ManagedTTSDir(), "piper", name),
+	bases := []string{ManagedTTSDir()}
+	if udir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(udir) != "" {
+		alt := filepath.Join(udir, "sdr-voter", "tts")
+		if alt != bases[0] {
+			bases = append(bases, alt)
+		}
 	}
-	for _, p := range candidates {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return p
+	for _, base := range bases {
+		for _, p := range []string{
+			filepath.Join(base, "piper", "piper", name),
+			filepath.Join(base, "piper", name),
+		} {
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return p
+			}
 		}
 	}
 	return ""

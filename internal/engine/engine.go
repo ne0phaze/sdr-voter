@@ -736,7 +736,7 @@ func (e *Engine) runLoop(
 			}
 			e.recordAudioCheck(*rec)
 		}
-		if !voterBusy {
+		if !voterBusy && !e.isVoterPlaying() {
 			e.handleAutoRecord(res.Squelch.SquelchOpen, prevSquelchOpen)
 			e.recordAudio(res.PCM16[:])
 		}
@@ -967,6 +967,7 @@ func (e *Engine) PlayRecordedOverVoter(initialDelay time.Duration) error {
 
 func (e *Engine) handleAutoRecord(squelchOpen, prevOpen bool) {
 	triggerParrot := false
+	var samplesCopy []int16
 	e.recMu.Lock()
 	if !e.autoRec || e.voterPlaying {
 		e.recMu.Unlock()
@@ -984,6 +985,8 @@ func (e *Engine) handleAutoRecord(squelchOpen, prevOpen bool) {
 			// Only auto-parrot clips >= 0.4 seconds so tiny kerchunks don't echo back.
 			if e.autoParrot && len(e.recSamples) >= audio.SampleRateHz*4/10 {
 				triggerParrot = true
+				samplesCopy = make([]int16, len(e.recSamples))
+				copy(samplesCopy, e.recSamples)
 			}
 		}
 	}
@@ -991,6 +994,19 @@ func (e *Engine) handleAutoRecord(squelchOpen, prevOpen bool) {
 
 	if triggerParrot {
 		// Wait 1.5s after unkey so repeater courtesy tone clears before playing back.
+		e.mu.RLock()
+		dp := e.dtmfParrot
+		e.mu.RUnlock()
+		if dp != nil {
+			if rec, replyMulaw := dp.BuildAutoParrotReply(time.Now(), samplesCopy); rec != nil && len(replyMulaw) > 0 {
+				if err := e.queueVoterMulaw(1500*time.Millisecond, replyMulaw); err != nil {
+					rec.PlaybackSent = false
+					dp.SetStatusText("Auto-Parrot TX skipped: " + err.Error())
+				}
+				e.recordAudioCheck(*rec)
+				return
+			}
+		}
 		_ = e.PlayRecordedOverVoter(1500 * time.Millisecond)
 	}
 }

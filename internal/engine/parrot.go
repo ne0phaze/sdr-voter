@@ -425,22 +425,9 @@ func (p *dtmfParrotState) ProcessFrame(now time.Time, pcm []int16, squelchOpen, 
 			return nil, nil
 		}
 
-		req := audio.PromptSynthesisRequest{
-			Preset:        curCfg.Preset,
-			LevelKey:      grade.LevelKey,
-			CustomPhrases: curCfg.CustomPhrasesMap(),
-			VoiceEngine:   curCfg.VoiceEngine,
-			VoiceProfile:  curCfg.VoiceProfile,
-			VoiceSpeed:    curCfg.VoiceSpeed,
-		}
-		promptMulaw, spokenPhrase, err := audio.SynthesizePromptMulaw(context.Background(), req)
+		promptMulaw, spokenPhrase, err := synthesizeParrotPrompt(curCfg, grade.LevelKey)
 		if err != nil {
-			// Graceful fallback to built-in studio voice so repeater check always responds.
-			promptMulaw, err = audio.BuiltinPromptMulaw(curCfg.Preset, grade.LevelKey, curCfg.VoiceProfile, curCfg.VoiceSpeed)
-			if err != nil {
-				return nil, nil
-			}
-			spokenPhrase = audio.PresetLevelPhrase(curCfg.Preset, grade.LevelKey, nil)
+			return nil, nil
 		}
 
 		reply := make([]byte, 0, len(promptMulaw)+3200+len(grade.TrimmedPCM))
@@ -478,6 +465,99 @@ func (p *dtmfParrotState) ProcessFrame(now time.Time, pcm []int16, squelchOpen, 
 	}
 
 	return nil, nil
+}
+
+// synthesizeParrotPrompt synthesizes the audio-level verdict prompt using the configured engine,
+// falling back automatically to EngineAuto (e.g. pico2wave/espeak-ng/builtin) and finally the
+// zero-dependency embedded studio voice pack if the configured host engine is missing or fails.
+func synthesizeParrotPrompt(curCfg config.ParrotConfig, levelKey string) ([]byte, string, error) {
+	req := audio.PromptSynthesisRequest{
+		Preset:        curCfg.Preset,
+		LevelKey:      levelKey,
+		CustomPhrases: curCfg.CustomPhrasesMap(),
+		VoiceEngine:   curCfg.VoiceEngine,
+		VoiceProfile:  curCfg.VoiceProfile,
+		VoiceSpeed:    curCfg.VoiceSpeed,
+	}
+	promptMulaw, spokenPhrase, err := audio.SynthesizePromptMulaw(context.Background(), req)
+	if err == nil && len(promptMulaw) >= dsp.AudioFrameSamples {
+		return promptMulaw, spokenPhrase, nil
+	}
+	if audio.NormalizeVoiceEngine(curCfg.VoiceEngine) != audio.EngineAuto {
+		fallbackReq := req
+		fallbackReq.VoiceEngine = audio.EngineAuto
+		if promptMulaw, spokenPhrase, err = audio.SynthesizePromptMulaw(context.Background(), fallbackReq); err == nil && len(promptMulaw) >= dsp.AudioFrameSamples {
+			return promptMulaw, spokenPhrase, nil
+		}
+	}
+	promptMulaw, err = audio.BuiltinPromptMulaw(curCfg.Preset, levelKey, curCfg.VoiceProfile, curCfg.VoiceSpeed)
+	if err != nil {
+		return nil, "", err
+	}
+	return promptMulaw, audio.PresetLevelPhrase(curCfg.Preset, levelKey, nil), nil
+}
+
+// BuildAutoParrotReply grades a recorded Auto-Parrot clip and builds a spoken TTS verdict
+// followed by a 400 ms pause and clean parrot playback of the user's audio. Returns (nil, nil)
+// when parrot TTS is disabled or the clip contains no detectable speech (caller falls back to
+// plain audio echo playback).
+func (p *dtmfParrotState) BuildAutoParrotReply(now time.Time, samples []int16) (*AudioCheckRecord, []byte) {
+	if p == nil || len(samples) < dsp.AudioFrameSamples {
+		return nil, nil
+	}
+	p.mu.RLock()
+	enabled := p.enabled
+	flatAudio := p.flatAudio
+	playbackAudio := p.playbackAudio
+	curCfg := p.cfg
+	p.mu.RUnlock()
+
+	if !enabled {
+		return nil, nil
+	}
+	grade := dsp.GradeAudioLevelWithOptions(samples, flatAudio)
+	if !grade.HasSpeech {
+		return nil, nil
+	}
+	promptMulaw, spokenPhrase, err := synthesizeParrotPrompt(curCfg, grade.LevelKey)
+	if err != nil || len(promptMulaw) == 0 {
+		return nil, nil
+	}
+
+	echoPCM := grade.TrimmedPCM
+	if len(echoPCM) == 0 {
+		echoPCM = samples
+	}
+	reply := make([]byte, 0, len(promptMulaw)+3200+len(echoPCM))
+	reply = append(reply, promptMulaw...)
+	if playbackAudio && len(echoPCM) > 0 {
+		for i := 0; i < 3200; i++ {
+			reply = append(reply, 0xFF)
+		}
+		for _, s := range echoPCM {
+			reply = append(reply, dsp.LinearToMulaw(s))
+		}
+	}
+
+	playDur := time.Duration(len(reply)) * time.Second / time.Duration(audio.SampleRateHz)
+	p.mu.Lock()
+	p.lastReplyAt = now
+	p.lockoutUntil = now.Add(1500*time.Millisecond + playDur + 4000*time.Millisecond)
+	p.statusText = fmt.Sprintf("Auto-Parrot verdict: %s", spokenPhrase)
+	p.mu.Unlock()
+
+	rec := &AudioCheckRecord{
+		Timestamp:         now.UTC(),
+		TriggerCode:       "auto-parrot",
+		LevelKey:          grade.LevelKey,
+		VerdictPhrase:     spokenPhrase,
+		ActiveRMSDBFS:     grade.ActiveRMSDBFS,
+		PeakDevKHz:        grade.PeakDevKHz,
+		ClipPercent:       grade.ClipPercent,
+		SpeechDurationSec: grade.SpeechDurationSec,
+		PlaybackSent:      playbackAudio && len(echoPCM) > 0,
+	}
+	return rec, reply
 }
 
 // queueVoterMulaw schedules an 8 kHz G.711 u-law buffer for synchronized 20 ms playback inside

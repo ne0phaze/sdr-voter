@@ -245,3 +245,35 @@ func TestVoterPlaybackSingleClockStateMachine(t *testing.T) {
 		t.Fatal("expected idle immediately after holdoff expires")
 	}
 }
+
+func TestAutoParrotSpeaksTTSVerdictWithFallback(t *testing.T) {
+	cfg := config.ParrotConfig{
+		Enabled:       true,
+		DTMFCode:      "*55",
+		PlaybackAudio: true,
+		CooldownSec:   10,
+		MaxRecordSec:  12,
+		Preset:        audio.PresetSnarky,
+		VoiceEngine:   audio.EnginePiper, // unavailable in test env -> must fall back cleanly
+		VoiceProfile:  audio.ProfileUSFemale,
+		VoiceSpeed:    1.0,
+	}
+	ps := newDTMFParrotState(cfg, false)
+	now := time.Now()
+	voice := synthVoice(800, -19.5)
+
+	rec, reply := ps.BuildAutoParrotReply(now, voice)
+	if rec == nil || len(reply) == 0 {
+		t.Fatal("expected Auto-Parrot to grade speech and produce TTS verdict + playback mulaw")
+	}
+	if rec.TriggerCode != "auto-parrot" || rec.LevelKey != audio.LevelNormal || !rec.PlaybackSent {
+		t.Fatalf("unexpected auto-parrot record: %+v", rec)
+	}
+	wantPhrase := audio.PresetLevelPhrase(audio.PresetSnarky, audio.LevelNormal, nil)
+	if rec.VerdictPhrase != wantPhrase {
+		t.Fatalf("expected snarky normal verdict %q, got %q", wantPhrase, rec.VerdictPhrase)
+	}
+	if len(reply) <= len(voice)+3200 {
+		t.Fatalf("expected reply (%d bytes) to include spoken TTS prompt + 400ms gap + voice (%d bytes)", len(reply), len(voice))
+	}
+}

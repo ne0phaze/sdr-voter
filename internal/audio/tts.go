@@ -652,6 +652,9 @@ func piperModelDirs() []string {
 		"/opt/piper/voices",
 		"voices",
 	}
+	if udir, err := os.UserConfigDir(); err == nil && udir != "" {
+		dirs = append(dirs, filepath.Join(udir, "sdr-voter", "tts", "piper", "voices"))
+	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		dirs = append(dirs, filepath.Join(home, ".local", "share", "piper-voices"))
 	}
