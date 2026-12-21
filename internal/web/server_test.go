@@ -368,6 +368,8 @@ func TestVoterWatchdogPairingAndReceiverSwitch(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":             true,
+			"instance":       "50000",
+			"voter_port":     1668,
 			"primary_client": "site_sdr",
 			"backup_client":  "site_rtcm",
 			"active_mode":    activeMode,
@@ -397,6 +399,8 @@ func TestVoterWatchdogPairingAndReceiverSwitch(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":             true,
+			"instance":       "50000",
+			"voter_port":     1668,
 			"primary_client": "site_sdr",
 			"backup_client":  "site_rtcm",
 			"active_mode":    activeMode,
@@ -420,6 +424,8 @@ func TestVoterWatchdogPairingAndReceiverSwitch(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":             true,
+			"instance":       "50000",
+			"voter_port":     1668,
 			"primary_client": "site_sdr",
 			"backup_client":  "site_rtcm",
 			"active_mode":    activeMode,
@@ -474,9 +480,18 @@ func TestVoterWatchdogPairingAndReceiverSwitch(t *testing.T) {
 		Configured bool           `json:"configured"`
 		Reachable  bool           `json:"reachable"`
 		Status     map[string]any `json:"status"`
+		AutoFilled []string       `json:"auto_filled"`
 	}
 	if err := json.Unmarshal(rawPair, &pairOut); err != nil || !pairOut.Configured || !pairOut.Reachable {
 		t.Fatalf("expected configured & reachable watchdog pairing, got %s", string(rawPair))
+	}
+	syncedCfg := eng.Config()
+	if syncedCfg.Voter.WatchdogNode != "50000" || syncedCfg.Voter.WatchdogPrimaryClient != "site_sdr" || syncedCfg.Voter.WatchdogBackupClient != "site_rtcm" {
+		t.Fatalf("expected watchdog metadata synced to config, got node=%q pri=%q bkp=%q",
+			syncedCfg.Voter.WatchdogNode, syncedCfg.Voter.WatchdogPrimaryClient, syncedCfg.Voter.WatchdogBackupClient)
+	}
+	if syncedCfg.Voter.Port != 1668 {
+		t.Fatalf("expected voter.port auto-filled to 1668 from watchdog, got %d", syncedCfg.Voter.Port)
 	}
 
 	// 2. Switch to hardware RTCM (backup) via /api/voter/watchdog/switch and verify voter auth is paused.

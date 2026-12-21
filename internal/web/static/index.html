@@ -2445,9 +2445,21 @@
         return;
       }
       $('voterWatchdogKey').value = '';
-      if (d.config) currentCfg = d.config;
+      if (d.config) {
+        currentCfg = d.config;
+        if (d.config.voter) {
+          if (d.config.voter.host) $('voterHost').value = d.config.voter.host;
+          if (d.config.voter.port) $('voterPort').value = d.config.voter.port;
+        }
+      }
       renderWatchdogUI(d);
-      $('wdPairMsg').textContent = d.reachable ? 'Paired & connected!' : (d.configured ? `Saved (${d.error || 'unreachable'})` : 'Watchdog pairing cleared.');
+      if (d.reachable && d.status) {
+        const st = d.status;
+        const synced = (d.auto_filled && d.auto_filled.length) ? ` · Synced ${d.auto_filled.join(', ')}` : '';
+        $('wdPairMsg').textContent = `Paired! Node ${st.instance || st.node || ''} · SDR: ${st.primary_client || ''} · RTCM: ${st.backup_client || ''}${synced}`;
+      } else {
+        $('wdPairMsg').textContent = d.configured ? `Saved (${d.error || 'unreachable'})` : 'Watchdog pairing cleared.';
+      }
     } catch (e) {
       $('wdPairMsg').textContent = '';
       showError('Watchdog pairing error: ' + String(e));

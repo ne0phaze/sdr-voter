@@ -37,14 +37,18 @@ cross-all: cross-amd64 cross-arm64 cross-armhf cross-windows-amd64
 package: cross-all
 	@rm -rf dist/release
 	@mkdir -p dist/release
-	@chmod +x scripts/install.sh scripts/uninstall.sh
+	@chmod +x scripts/install.sh scripts/uninstall.sh packaging/watchdog/install-watchdog.sh packaging/watchdog/sdr-voter-watchdog.py
 	@for arch in $(LINUX_ARCHES); do \
 		stage="dist/release/$(BINARY)-$(VERSION)-linux-$$arch"; \
-		mkdir -p "$$stage"; \
+		mkdir -p "$$stage/watchdog"; \
 		cp "dist/$(BINARY)-linux-$$arch" "$$stage/$(BINARY)"; \
 		chmod +x "$$stage/$(BINARY)"; \
 		cp configs/sdr-voter.example.toml "$$stage/sdr-voter.example.toml"; \
 		cp packaging/sdr-voter.service "$$stage/sdr-voter.service"; \
+		cp packaging/watchdog/sdr-voter-watchdog.py "$$stage/watchdog/sdr-voter-watchdog.py"; \
+		cp packaging/watchdog/sdr-voter-watchdog.service "$$stage/watchdog/sdr-voter-watchdog.service"; \
+		cp packaging/watchdog/sdr-voter-watchdog.env.example "$$stage/watchdog/sdr-voter-watchdog.env.example"; \
+		cp packaging/watchdog/install-watchdog.sh "$$stage/watchdog/install-watchdog.sh"; \
 		cp scripts/install.sh "$$stage/install.sh"; \
 		cp scripts/uninstall.sh "$$stage/uninstall.sh"; \
 		cp README.md "$$stage/README.md"; \

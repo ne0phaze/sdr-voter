@@ -1191,6 +1191,9 @@ func DiffConfigs(oldCfg, newCfg config.Config) string {
 	add("voter.gps_lon", oldCfg.Voter.GPSLon, newCfg.Voter.GPSLon)
 	add("voter.gps_elev", oldCfg.Voter.GPSElev, newCfg.Voter.GPSElev)
 	add("voter.watchdog_url", oldCfg.Voter.WatchdogURL, newCfg.Voter.WatchdogURL)
+	add("voter.watchdog_node", oldCfg.Voter.WatchdogNode, newCfg.Voter.WatchdogNode)
+	add("voter.watchdog_primary_client", oldCfg.Voter.WatchdogPrimaryClient, newCfg.Voter.WatchdogPrimaryClient)
+	add("voter.watchdog_backup_client", oldCfg.Voter.WatchdogBackupClient, newCfg.Voter.WatchdogBackupClient)
 	if oldCfg.Voter.WatchdogAPIKey != newCfg.Voter.WatchdogAPIKey {
 		diffs = append(diffs, "voter.watchdog_api_key: [updated]")
 	}

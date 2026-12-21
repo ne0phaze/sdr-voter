@@ -106,8 +106,11 @@ type VoterConfig struct {
 	GPSLat          string `json:"gps_lat"`
 	GPSLon          string `json:"gps_lon"`
 	GPSElev         string `json:"gps_elev"`
-	WatchdogURL     string `json:"watchdog_url"`
-	WatchdogAPIKey  string `json:"watchdog_api_key"`
+	WatchdogURL           string `json:"watchdog_url"`
+	WatchdogAPIKey        string `json:"watchdog_api_key"`
+	WatchdogNode          string `json:"watchdog_node"`
+	WatchdogPrimaryClient string `json:"watchdog_primary_client"`
+	WatchdogBackupClient  string `json:"watchdog_backup_client"`
 }
 
 type TelemetryConfig struct {
@@ -572,6 +575,9 @@ gps_lon = %q
 gps_elev = %q
 watchdog_url = %q
 watchdog_api_key = %q
+watchdog_node = %q
+watchdog_primary_client = %q
+watchdog_backup_client = %q
 
 [gps]
 enabled = %t
@@ -647,7 +653,7 @@ web_listen = %q
 		c.Squelch.DigitalGate, c.Squelch.DigitalGateSensitivity, c.Squelch.DigitalGateAction,
 		c.Audio.Sink, c.Audio.OutputPath, c.Audio.Gated,
 		c.Voter.Enabled, c.Voter.Host, c.Voter.Port, c.Voter.AltHost, c.Voter.AltPort, clientPass, hostPass, c.Voter.GeneralPurpose, c.Voter.TimingMode,
-		c.Voter.FollowHostFlags, c.Voter.DSCP, c.Voter.TxBufferSamples, c.Voter.GPSLat, c.Voter.GPSLon, c.Voter.GPSElev, c.Voter.WatchdogURL, watchdogKey,
+		c.Voter.FollowHostFlags, c.Voter.DSCP, c.Voter.TxBufferSamples, c.Voter.GPSLat, c.Voter.GPSLon, c.Voter.GPSElev, c.Voter.WatchdogURL, watchdogKey, c.Voter.WatchdogNode, c.Voter.WatchdogPrimaryClient, c.Voter.WatchdogBackupClient,
 		c.GPS.Enabled, c.GPS.SerialDevice, c.GPS.BaudRate, c.GPS.Protocol, c.GPS.PPSDevice, c.GPS.PPSFallbackSerial,
 		c.GPS.MinSatellites, c.GPS.MaxHDOP, c.GPS.LockAcquireSec, c.GPS.HoldoverSec, c.GPS.TimingOffsetMs, c.GPS.Anomaly24hThreshold,
 		c.Parrot.Enabled, c.Parrot.DTMFCode, c.Parrot.PlaybackAudio, c.Parrot.CooldownSec, c.Parrot.MaxRecordSec,
@@ -1100,6 +1106,24 @@ func (c *Config) applyKey(section, key, raw string) error {
 				return err
 			}
 			c.Voter.WatchdogAPIKey = strings.TrimSpace(s)
+		case "watchdog_node":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.WatchdogNode = strings.TrimSpace(s)
+		case "watchdog_primary_client":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.WatchdogPrimaryClient = strings.TrimSpace(s)
+		case "watchdog_backup_client":
+			s, err := parseString(raw)
+			if err != nil {
+				return err
+			}
+			c.Voter.WatchdogBackupClient = strings.TrimSpace(s)
 		default:
 			return fmt.Errorf("unknown key %s.%s", section, key)
 		}

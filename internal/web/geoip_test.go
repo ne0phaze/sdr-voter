@@ -24,7 +24,7 @@ func TestGeoIPSpecialRangesInstant(t *testing.T) {
 		{"127.0.0.1", "LOCAL", "Loopback"},
 		{"192.168.1.50", "LAN", "Private"},
 		{"100.80.1.5", "VPN", "Tailscale"},
-		{"44.25.141.37", "AMPR", "AMPRNet"},
+		{"44.0.0.1", "AMPR", "AMPRNet"},
 	}
 	for _, tc := range cases {
 		info, ok := g.LookupImmediate(tc.ip, "")

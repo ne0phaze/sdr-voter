@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -921,6 +922,15 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(cfg.Voter.WatchdogAPIKey) == "" {
 			cfg.Voter.WatchdogAPIKey = oldCfg.Voter.WatchdogAPIKey
 		}
+		if strings.TrimSpace(cfg.Voter.WatchdogNode) == "" {
+			cfg.Voter.WatchdogNode = oldCfg.Voter.WatchdogNode
+		}
+		if strings.TrimSpace(cfg.Voter.WatchdogPrimaryClient) == "" {
+			cfg.Voter.WatchdogPrimaryClient = oldCfg.Voter.WatchdogPrimaryClient
+		}
+		if strings.TrimSpace(cfg.Voter.WatchdogBackupClient) == "" {
+			cfg.Voter.WatchdogBackupClient = oldCfg.Voter.WatchdogBackupClient
+		}
 		// Custom DSP channel filter bandwidth selection is only enabled when sample_rate_hz > 240000.
 		if cfg.SDR.SampleRateHz <= 240000 || cfg.DSP.ChannelBWHz <= 0 {
 			cfg.DSP.ChannelBWHz = config.Default().DSP.ChannelBWHz
@@ -1604,10 +1614,62 @@ func (s *Server) handleVoterWatchdogConfig(w http.ResponseWriter, r *http.Reques
 		} else {
 			resp["reachable"] = true
 			resp["status"] = st
+			if changed, autoFilled := syncWatchdogMetadata(&cfg, cfg.Voter.WatchdogURL, st); changed {
+				s.engine.SetConfig(cfg)
+				if s.saveCfgPath != "" {
+					_ = config.SaveFile(s.saveCfgPath, cfg, true)
+				}
+				resp["config"] = s.safeClientConfig(cfg)
+				if len(autoFilled) > 0 {
+					resp["auto_filled"] = autoFilled
+				}
+			}
 			s.applyWatchdogPauseState(st)
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func syncWatchdogMetadata(cfg *config.Config, baseURL string, st map[string]any) (bool, []string) {
+	if cfg == nil || st == nil {
+		return false, nil
+	}
+	changed := false
+	var autoFilled []string
+
+	if inst, _ := st["instance"].(string); strings.TrimSpace(inst) != "" && cfg.Voter.WatchdogNode != strings.TrimSpace(inst) {
+		cfg.Voter.WatchdogNode = strings.TrimSpace(inst)
+		changed = true
+	}
+	if pri, _ := st["primary_client"].(string); strings.TrimSpace(pri) != "" && cfg.Voter.WatchdogPrimaryClient != strings.TrimSpace(pri) {
+		cfg.Voter.WatchdogPrimaryClient = strings.TrimSpace(pri)
+		changed = true
+	}
+	if bkp, _ := st["backup_client"].(string); strings.TrimSpace(bkp) != "" && cfg.Voter.WatchdogBackupClient != strings.TrimSpace(bkp) {
+		cfg.Voter.WatchdogBackupClient = strings.TrimSpace(bkp)
+		changed = true
+	}
+
+	curHost := strings.TrimSpace(cfg.Voter.Host)
+	hostWasDefault := curHost == "" || curHost == "127.0.0.1" || strings.EqualFold(curHost, "localhost")
+	if hostWasDefault {
+		if u, err := url.Parse(baseURL); err == nil {
+			if h := strings.TrimSpace(u.Hostname()); h != "" && h != curHost {
+				cfg.Voter.Host = h
+				changed = true
+				autoFilled = append(autoFilled, "voter.host")
+			}
+		}
+	}
+	if rawPort, ok := st["voter_port"].(float64); ok {
+		vp := int(rawPort)
+		if vp >= 1 && vp <= 65535 && (cfg.Voter.Port <= 0 || hostWasDefault) && cfg.Voter.Port != vp {
+			cfg.Voter.Port = vp
+			changed = true
+			autoFilled = append(autoFilled, "voter.port")
+		}
+	}
+	return changed, autoFilled
 }
 
 func (s *Server) handleVoterWatchdogPolicy(w http.ResponseWriter, r *http.Request) {

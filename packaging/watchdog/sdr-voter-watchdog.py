@@ -320,6 +320,65 @@ def query_asterisk_voter_display():
     return active_clients, rssi_by_client, True
 
 
+VOTER_DIRECTIVES = {
+    "port", "buflen", "utos", "streams", "hostdeemp", "plfilter", "txctcss",
+    "txctcsslevel", "txtoctype", "thresholds", "linger", "gtxgain", "mixminus",
+    "master", "password", "linger_time", "voter_type",
+}
+
+
+def read_voter_conf_metadata():
+    """
+    Enumerates [general] port and all configured voter client names inside [VOTER_INSTANCE]
+    (never returning passwords) so paired sdr-voter instances can auto-populate metadata.
+    """
+    voter_port = 1667
+    clients = []
+    seen = set()
+    section = ""
+    line_pat = re.compile(r"^\s*(;?)\s*([A-Za-z0-9_-]+)\s*=\s*(.*)$")
+    try:
+        with open(VOTER_CONF, "r", encoding="utf-8") as f:
+            for raw in f:
+                stripped = raw.strip()
+                if not stripped:
+                    continue
+                if stripped.startswith("[") and stripped.endswith("]"):
+                    section = stripped[1:-1].strip()
+                    continue
+                m = line_pat.match(raw)
+                if not m:
+                    continue
+                commented = m.group(1) == ";"
+                key = m.group(2).strip()
+                val = m.group(3).split(";", 1)[0].strip()
+                if section.lower() == "general":
+                    if not commented and key.lower() == "port":
+                        try:
+                            p = int(val)
+                            if 1 <= p <= 65535:
+                                voter_port = p
+                        except ValueError:
+                            pass
+                    continue
+                if section != VOTER_INSTANCE:
+                    continue
+                if key.lower() in VOTER_DIRECTIVES or not val:
+                    continue
+                if key in seen:
+                    continue
+                seen.add(key)
+                flags = [tok.strip().lower() for tok in val.split(",")[1:]]
+                clients.append({
+                    "name": key,
+                    "enabled": not commented,
+                    "transmit": "transmit" in flags,
+                })
+    except OSError:
+        pass
+    return voter_port, clients
+
+
 def read_active_config_mode():
     """Inspects VOTER_CONF [VOTER_INSTANCE] to determine whether primary or backup is enabled."""
     in_stanza = False
@@ -432,6 +491,7 @@ def switch_voter_conf(target_mode: str) -> bool:
 
 def build_status_dict():
     mode = read_active_config_mode()
+    voter_port, clients = read_voter_conf_metadata()
     active_client = PRIMARY_CLIENT if mode == "primary" else (BACKUP_CLIENT if mode == "backup" else mode)
     connected, ast_ok = check_asterisk_client_connected(active_client) if active_client in (PRIMARY_CLIENT, BACKUP_CLIENT) else (False, False)
     now = time.monotonic()
@@ -446,8 +506,10 @@ def build_status_dict():
             "ok": True,
             "node": NODE_LABEL,
             "instance": VOTER_INSTANCE,
+            "voter_port": voter_port,
             "primary_client": PRIMARY_CLIENT,
             "backup_client": BACKUP_CLIENT,
+            "clients": clients,
             "active_mode": mode,
             "active_client": active_client,
             "active_client_connected": connected if ast_ok else None,
