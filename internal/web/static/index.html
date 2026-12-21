@@ -1027,6 +1027,10 @@
                   <input id="inviteUserHint" type="text" maxlength="32" placeholder="Leave blank for recipient" />
                 </label>
               </div>
+              <label>
+                Email Invite To (optional — sends via configured SMTP)
+                <input id="inviteEmail" type="email" autocomplete="off" placeholder="user@example.com (leave blank to copy link only)" />
+              </label>
               <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
                 <button id="btnCreateInvite" class="primary" type="button">Generate Invite Link</button>
                 <span id="inviteExpDesc" class="hint" style="margin:0;">Expires in 24 hours (drag dial or scroll)</span>
@@ -1035,13 +1039,18 @@
           </div>
           <div id="inviteLinkOut" class="invite-link-out hidden">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-              <strong style="font-size:0.78rem;color:var(--accent);">One-Time Invite Link Ready (shown once — copy now)</strong>
+              <strong style="font-size:0.78rem;color:var(--accent);">One-Time Invite Link Ready (shown once — copy or email now)</strong>
               <span id="inviteLinkMeta" class="hint" style="margin:0;"></span>
             </div>
             <div class="invite-link-row">
               <input id="inviteLinkURL" type="text" readonly />
               <button id="btnCopyInvite" type="button" style="padding:5px 10px;min-height:32px;font-size:0.76rem;">&#128203; Copy</button>
             </div>
+            <div class="invite-link-row">
+              <input id="inviteSendEmailAddr" type="email" autocomplete="off" placeholder="Send this link via email (user@example.com)" />
+              <button id="btnSendInviteEmail" type="button" style="padding:5px 10px;min-height:32px;font-size:0.76rem;">&#9993; Email Link</button>
+            </div>
+            <div id="inviteEmailStatus" class="hint hidden" style="margin:0;"></div>
           </div>
           <div class="table-wrap" style="max-height:175px;overflow-y:auto;">
             <table>
@@ -2773,10 +2782,19 @@
     loadAdminData();
   });
 
+  let lastGeneratedInviteToken = '';
+  $('inviteEmail').addEventListener('input', () => {
+    const hasEmail = $('inviteEmail').value.trim().length > 0;
+    $('btnCreateInvite').textContent = hasEmail ? '✉ Generate & Email Invite' : 'Generate Invite Link';
+  });
+
   $('btnCreateInvite').addEventListener('click', async () => {
     showError('');
     const stop = INVITE_EXP_STOPS[inviteExpIdx] || INVITE_EXP_STOPS[7];
+    const emailTo = $('inviteEmail').value.trim();
+    const baseURL = `${window.location.origin}${window.location.pathname}`;
     $('btnCreateInvite').disabled = true;
+    $('inviteEmailStatus').classList.add('hidden');
     try {
       const resp = await fetch('/api/admin/invites', {
         method: 'POST',
@@ -2785,15 +2803,30 @@
           role: $('inviteRole').value,
           username_hint: $('inviteUserHint').value.trim(),
           expires_minutes: stop.mins,
+          email: emailTo,
+          base_url: baseURL,
         }),
       });
       const d = await resp.json();
       if (!resp.ok) { showError(d.error || 'Failed to generate invite link'); return; }
-      const url = `${window.location.origin}${window.location.pathname}?invite=${encodeURIComponent(d.token)}`;
+      lastGeneratedInviteToken = d.token || '';
+      const url = d.invite_url || `${baseURL}?invite=${encodeURIComponent(d.token)}`;
       $('inviteLinkURL').value = url;
       const expLocal = d.invite && d.invite.expires_at ? new Date(d.invite.expires_at).toLocaleString() : stop.label;
       $('inviteLinkMeta').textContent = `${(d.invite && d.invite.role) || $('inviteRole').value} · expires ${expLocal}`;
       $('inviteLinkOut').classList.remove('hidden');
+      $('inviteSendEmailAddr').value = d.email_sent ? '' : emailTo;
+      if (d.email_sent) {
+        $('inviteEmailStatus').style.color = 'var(--ok)';
+        $('inviteEmailStatus').textContent = `✓ Invite link emailed to ${d.email_to}`;
+        $('inviteEmailStatus').classList.remove('hidden');
+        $('inviteEmail').value = '';
+        $('btnCreateInvite').textContent = 'Generate Invite Link';
+      } else if (d.email_error) {
+        $('inviteEmailStatus').style.color = 'var(--warn)';
+        $('inviteEmailStatus').textContent = `Link created, but email failed: ${d.email_error}`;
+        $('inviteEmailStatus').classList.remove('hidden');
+      }
       $('inviteUserHint').value = '';
       renderInvites(d.invites || []);
       loadAdminData();
@@ -2801,6 +2834,52 @@
       showError('Invite error: ' + String(e));
     } finally {
       $('btnCreateInvite').disabled = false;
+    }
+  });
+
+  $('btnSendInviteEmail').addEventListener('click', async () => {
+    const emailTo = $('inviteSendEmailAddr').value.trim();
+    if (!emailTo) {
+      $('inviteEmailStatus').style.color = 'var(--warn)';
+      $('inviteEmailStatus').textContent = 'Enter a recipient email address first.';
+      $('inviteEmailStatus').classList.remove('hidden');
+      $('inviteSendEmailAddr').focus();
+      return;
+    }
+    if (!lastGeneratedInviteToken) {
+      showError('Generate a fresh invite link first.');
+      return;
+    }
+    showError('');
+    $('btnSendInviteEmail').disabled = true;
+    $('inviteEmailStatus').style.color = 'var(--muted)';
+    $('inviteEmailStatus').textContent = `Sending invite to ${emailTo}...`;
+    $('inviteEmailStatus').classList.remove('hidden');
+    try {
+      const resp = await fetch('/api/admin/invites/email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: lastGeneratedInviteToken,
+          email: emailTo,
+          base_url: `${window.location.origin}${window.location.pathname}`,
+        }),
+      });
+      const d = await resp.json();
+      if (!resp.ok) {
+        $('inviteEmailStatus').style.color = 'var(--err)';
+        $('inviteEmailStatus').textContent = `Email failed: ${d.error || resp.statusText}`;
+        return;
+      }
+      $('inviteEmailStatus').style.color = 'var(--ok)';
+      $('inviteEmailStatus').textContent = `✓ Invite link emailed to ${d.email_to}`;
+      $('inviteSendEmailAddr').value = '';
+      loadAdminData();
+    } catch (e) {
+      $('inviteEmailStatus').style.color = 'var(--err)';
+      $('inviteEmailStatus').textContent = 'Email error: ' + String(e);
+    } finally {
+      $('btnSendInviteEmail').disabled = false;
     }
   });
 

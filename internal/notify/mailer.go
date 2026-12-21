@@ -617,6 +617,62 @@ func (m *AlertManager) SendTest(cfg config.EmailConfig) error {
 	return err
 }
 
+// SendInviteEmail synchronously sends a one-time account invite link to a single recipient
+// using the configured SMTP server (requires smtp_host and from address).
+func (m *AlertManager) SendInviteEmail(cfg config.EmailConfig, toEmail, inviteURL, role, usernameHint, invitedBy string, expiresAt time.Time) error {
+	norm := normalizeEmailConfig(cfg)
+	if strings.TrimSpace(norm.SMTPHost) == "" || strings.TrimSpace(norm.From) == "" {
+		return errors.New("SMTP server is not configured (set SMTP Host and From address in Email & Webhook Alerts)")
+	}
+	rcpt, err := parseSingleAddress(toEmail)
+	if err != nil {
+		return fmt.Errorf("invalid recipient email address: %w", err)
+	}
+	norm.To = rcpt
+
+	host, _ := os.Hostname()
+	roleLabel := strings.ToUpper(strings.TrimSpace(role))
+	if roleLabel == "" {
+		roleLabel = "OPERATOR"
+	}
+	hintLine := ""
+	if h := strings.TrimSpace(usernameHint); h != "" {
+		hintLine = fmt.Sprintf("Suggested Username: %s\n", h)
+	}
+	inviter := strings.TrimSpace(invitedBy)
+	if inviter == "" {
+		inviter = "an administrator"
+	}
+	subj := fmt.Sprintf("%s Account Invite (%s)", strings.TrimSpace(norm.SubjectPrefix), roleLabel)
+	body := fmt.Sprintf(
+		"You have been invited by %s to create an %s account for sdr-voter (%s).\n\n"+
+			"%s"+
+			"One-Time Invite Link:\n%s\n\n"+
+			"Expires (UTC): %s\n\n"+
+			"Open the link above to choose your username and password. This link can only be used once.\n",
+		inviter, roleLabel, host, hintLine, strings.TrimSpace(inviteURL), expiresAt.UTC().Format(time.RFC3339),
+	)
+
+	fn := SendSMTP
+	if m != nil && m.sendFn != nil {
+		fn = m.sendFn
+	}
+	err = fn(norm, subj, body)
+	if m != nil {
+		m.mu.Lock()
+		if err != nil {
+			m.failedCount++
+			m.lastErr = err.Error()
+		} else {
+			m.sentCount++
+			m.lastSentAt = time.Now().UTC()
+			m.lastErr = ""
+		}
+		m.mu.Unlock()
+	}
+	return err
+}
+
 // FormatDigestEmail builds a readable plain-text Health & Security Digest email.
 func FormatDigestEmail(r DigestReport) (subject, body string) {
 	host := r.Hostname

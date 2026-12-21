@@ -200,6 +200,7 @@ func NewServer(eng *engine.Engine, listenAddr string) *Server {
 	mux.HandleFunc("/api/admin/users", s.requireAdmin(s.handleAdminUsers))
 	mux.HandleFunc("/api/admin/users/password", s.requireAdmin(s.handleAdminUserPassword))
 	mux.HandleFunc("/api/admin/invites", s.requireAdmin(s.handleAdminInvites))
+	mux.HandleFunc("/api/admin/invites/email", s.requireAdmin(s.handleAdminInviteEmail))
 	mux.HandleFunc("/api/admin/audit", s.requireAdmin(s.handleAdminAudit))
 	mux.HandleFunc("/api/admin/audit/clear", s.requireAdmin(s.handleAdminAuditClear))
 	mux.HandleFunc("/api/admin/audit/config", s.requireAdmin(s.handleAdminAuditConfig))
@@ -679,6 +680,8 @@ func (s *Server) handleAdminInvites(w http.ResponseWriter, r *http.Request) {
 			Role           string `json:"role"`
 			UsernameHint   string `json:"username_hint"`
 			ExpiresMinutes int    `json:"expires_minutes"`
+			Email          string `json:"email"`
+			BaseURL        string `json:"base_url"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
@@ -693,15 +696,34 @@ func (s *Server) handleAdminInvites(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+		inviteURL := buildInviteURL(r, req.BaseURL, token)
+		emailTo := strings.TrimSpace(req.Email)
+		emailSent := false
+		emailErr := ""
+		if emailTo != "" {
+			if err := s.alerts.SendInviteEmail(s.engine.Config().Email, emailTo, inviteURL, inv.Role, inv.UsernameHint, actor, inv.ExpiresAt); err != nil {
+				emailErr = err.Error()
+			} else {
+				emailSent = true
+			}
+		}
 		hintDesc := ""
 		if inv.UsernameHint != "" {
 			hintDesc = fmt.Sprintf(", hint=%q", inv.UsernameHint)
 		}
-		s.audit(r, "invite_created", fmt.Sprintf("Created %s invite %s (expires in %dm%s)", inv.Role, inv.ID, req.ExpiresMinutes, hintDesc))
+		emailDesc := ""
+		if emailSent {
+			emailDesc = fmt.Sprintf(", emailed to %s", emailTo)
+		}
+		s.audit(r, "invite_created", fmt.Sprintf("Created %s invite %s (expires in %dm%s%s)", inv.Role, inv.ID, req.ExpiresMinutes, hintDesc, emailDesc))
 		writeJSON(w, http.StatusOK, map[string]any{
-			"invite":  inv,
-			"token":   token,
-			"invites": s.sec.ListInvites(),
+			"invite":      inv,
+			"token":       token,
+			"invite_url":  inviteURL,
+			"email_sent":  emailSent,
+			"email_to":    emailTo,
+			"email_error": emailErr,
+			"invites":     s.sec.ListInvites(),
 		})
 	case http.MethodDelete:
 		id := r.URL.Query().Get("id")
@@ -714,6 +736,62 @@ func (s *Server) handleAdminInvites(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func buildInviteURL(r *http.Request, requestedBase, token string) string {
+	base := strings.TrimSpace(requestedBase)
+	if u, err := url.Parse(base); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+		u.RawQuery = "invite=" + url.QueryEscape(token)
+		u.Fragment = ""
+		return u.String()
+	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	host := r.Host
+	if host == "" {
+		host = "localhost"
+	}
+	return fmt.Sprintf("%s://%s/?invite=%s", scheme, host, url.QueryEscape(token))
+}
+
+func (s *Server) handleAdminInviteEmail(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.sec == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "security not enabled"})
+		return
+	}
+	var req struct {
+		Token   string `json:"token"`
+		Email   string `json:"email"`
+		BaseURL string `json:"base_url"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	emailTo := strings.TrimSpace(req.Email)
+	if emailTo == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "recipient email address is required"})
+		return
+	}
+	inv, err := s.sec.ValidateInvite(req.Token)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	actor, _, _ := s.currentActor(r)
+	inviteURL := buildInviteURL(r, req.BaseURL, req.Token)
+	if err := s.alerts.SendInviteEmail(s.engine.Config().Email, emailTo, inviteURL, inv.Role, inv.UsernameHint, actor, inv.ExpiresAt); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(r, "invite_created", fmt.Sprintf("Emailed %s invite %s to %s", inv.Role, inv.ID, emailTo))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "email_to": emailTo})
 }
 
 func (s *Server) handleAuthInvite(w http.ResponseWriter, r *http.Request) {

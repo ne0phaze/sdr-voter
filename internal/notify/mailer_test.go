@@ -191,3 +191,40 @@ func TestFormatDigestEmailIncludesSections(t *testing.T) {
 		}
 	}
 }
+
+func TestSendInviteEmailDeliversSingleRecipient(t *testing.T) {
+	cfg := config.Default().Email
+	cfg.SMTPHost = "smtp.example.com"
+	cfg.SMTPPort = 587
+	cfg.From = "no-reply@example.com"
+	cfg.To = "admin-alerts@example.com"
+
+	var gotTo, gotSubj, gotBody string
+	am := NewAlertManager(cfg)
+	defer am.Close()
+	am.sendFn = func(c config.EmailConfig, subj, body string) error {
+		gotTo = c.To
+		gotSubj = subj
+		gotBody = body
+		return nil
+	}
+
+	exp := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	if err := am.SendInviteEmail(cfg, "newop@example.com", "https://sdr.example.com/?invite=tok123", "operator", "k7test", "sysop", exp); err != nil {
+		t.Fatalf("SendInviteEmail: %v", err)
+	}
+	if gotTo != "newop@example.com" {
+		t.Fatalf("expected recipient override to newop@example.com, got %q", gotTo)
+	}
+	if !strings.Contains(gotSubj, "Account Invite (OPERATOR)") {
+		t.Fatalf("unexpected subject: %q", gotSubj)
+	}
+	for _, want := range []string{"https://sdr.example.com/?invite=tok123", "k7test", "sysop", "2026-12-22T12:00:00Z"} {
+		if !strings.Contains(gotBody, want) {
+			t.Fatalf("invite email body missing %q:\n%s", want, gotBody)
+		}
+	}
+	if err := am.SendInviteEmail(cfg, "not-an-email", "https://sdr.example.com/?invite=tok123", "operator", "", "sysop", exp); err == nil {
+		t.Fatal("expected error for invalid recipient email")
+	}
+}
