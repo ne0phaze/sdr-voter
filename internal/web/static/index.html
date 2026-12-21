@@ -233,6 +233,18 @@
   @media (max-width: 560px) { .rpt-search-grid { grid-template-columns: 1fr 1fr; } .rpt-search-grid > :first-child { grid-column: 1 / -1; } }
   .rpt-list { margin-top: 8px; max-height: 185px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
   .rpt-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; border-radius: 6px; background: var(--panel); border: 1px solid var(--border); font-size: 0.8rem; }
+
+  .invite-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+  .knob-wrap { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: 0 0 auto; user-select: none; }
+  .knob-svg { width: 86px; height: 86px; cursor: grab; touch-action: none; outline: none; display: block; }
+  .knob-svg:active { cursor: grabbing; }
+  .knob-svg:focus-visible { filter: drop-shadow(0 0 4px var(--accent)); }
+  .knob-presets { display: flex; gap: 4px; flex-wrap: wrap; justify-content: center; }
+  .knob-presets button { padding: 2px 6px; min-height: 22px; font-size: 0.68rem; font-family: var(--mono); }
+  .knob-presets button.active { border-color: var(--accent); color: var(--accent); background: rgba(56, 189, 248, 0.14); }
+  .invite-link-out { margin-top: 8px; padding: 9px 10px; border-radius: 7px; border: 1px solid var(--accent); background: rgba(56, 189, 248, 0.08); display: flex; flex-direction: column; gap: 6px; }
+  .invite-link-row { display: flex; gap: 6px; align-items: center; }
+  .invite-link-row input { flex: 1; font-family: var(--mono); font-size: 0.76rem; }
   .rpt-meta { display: flex; flex-direction: column; gap: 2px; min-width: 160px; flex: 1; }
   .rpt-title { font-family: var(--mono); font-weight: 700; color: var(--text); }
   .rpt-sub { font-family: var(--mono); font-size: 0.73rem; color: var(--muted); }
@@ -967,6 +979,77 @@
             <tbody id="tblUsers"></tbody>
           </table>
         </div>
+
+        <hr />
+        <div class="stack" style="gap:8px;">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;">
+            <strong style="font-size:0.84rem;color:var(--accent);">&#128279; One-Time Account Invite Links</strong>
+            <span class="hint" style="margin:0;">Recipient picks their own password · single-use</span>
+          </div>
+          <div class="invite-box">
+            <div class="knob-wrap">
+              <div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.05em;color:var(--muted);">Expire Dial</div>
+              <svg id="inviteExpKnob" class="knob-svg" viewBox="0 0 100 100" tabindex="0" role="slider" aria-label="Invite expiration dial" aria-valuemin="0" aria-valuemax="10" aria-valuenow="7" aria-valuetext="24 hours">
+                <defs>
+                  <radialGradient id="knobBodyGrad" cx="38%" cy="32%" r="68%">
+                    <stop offset="0%" stop-color="#334155" />
+                    <stop offset="100%" stop-color="#0f172a" />
+                  </radialGradient>
+                </defs>
+                <g id="knobTicks"></g>
+                <path id="knobTrack" fill="none" stroke="var(--border)" stroke-width="6" stroke-linecap="round" />
+                <path id="knobArc" fill="none" stroke="var(--accent)" stroke-width="6" stroke-linecap="round" />
+                <circle cx="50" cy="50" r="29" fill="url(#knobBodyGrad)" stroke="var(--border)" stroke-width="1.8" />
+                <g id="knobPointer">
+                  <line x1="50" y1="50" x2="50" y2="25" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" />
+                  <circle cx="50" cy="27" r="2.6" fill="var(--accent)" />
+                </g>
+                <text id="knobValText" x="50" y="92" text-anchor="middle" fill="var(--text)" font-family="var(--mono)" font-size="13" font-weight="700">24h</text>
+              </svg>
+              <div class="knob-presets" id="knobPresets">
+                <button type="button" data-idx="0">15m</button>
+                <button type="button" data-idx="2">1h</button>
+                <button type="button" data-idx="7" class="active">24h</button>
+                <button type="button" data-idx="10">7d</button>
+              </div>
+            </div>
+            <div class="stack" style="flex:1 1 210px;gap:8px;">
+              <div class="grid2">
+                <label>
+                  Assigned Role
+                  <select id="inviteRole">
+                    <option value="operator">Operator (Config &amp; Audio)</option>
+                    <option value="admin">Admin (Full + Users + Audit)</option>
+                  </select>
+                </label>
+                <label>
+                  Suggested Username (optional)
+                  <input id="inviteUserHint" type="text" maxlength="32" placeholder="Leave blank for recipient" />
+                </label>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                <button id="btnCreateInvite" class="primary" type="button">Generate Invite Link</button>
+                <span id="inviteExpDesc" class="hint" style="margin:0;">Expires in 24 hours (drag dial or scroll)</span>
+              </div>
+            </div>
+          </div>
+          <div id="inviteLinkOut" class="invite-link-out hidden">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+              <strong style="font-size:0.78rem;color:var(--accent);">One-Time Invite Link Ready (shown once — copy now)</strong>
+              <span id="inviteLinkMeta" class="hint" style="margin:0;"></span>
+            </div>
+            <div class="invite-link-row">
+              <input id="inviteLinkURL" type="text" readonly />
+              <button id="btnCopyInvite" type="button" style="padding:5px 10px;min-height:32px;font-size:0.76rem;">&#128203; Copy</button>
+            </div>
+          </div>
+          <div class="table-wrap" style="max-height:175px;overflow-y:auto;">
+            <table>
+              <thead><tr><th>Role</th><th>Hint</th><th>Created By</th><th>Expires</th><th>Action</th></tr></thead>
+              <tbody id="tblInvites"></tbody>
+            </table>
+          </div>
+        </div>
       </section>
 
       <section class="card">
@@ -1172,6 +1255,24 @@
         <button id="btnCancelLogin" type="button">Cancel</button>
         <button id="btnSubmitLogin" class="primary" type="button">Sign In</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- ONE-TIME ACCOUNT INVITE REDEMPTION MODAL -->
+<div id="inviteModal" class="modal-backdrop hidden">
+  <div class="modal">
+    <h3>&#128279; Accept Account Invite</h3>
+    <p id="inviteModalDesc" class="hint" style="margin-top:0;margin-bottom:12px;">Create your personal login to access this console.</p>
+    <div id="inviteModalErr" class="hint hidden" style="color:#fecaca;background:#450a0a;border:1px solid #991b1b;padding:7px 9px;border-radius:6px;margin-bottom:10px;"></div>
+    <div id="inviteModalForm" class="stack" style="gap:10px">
+      <label>Choose Username (3–32 chars, no spaces) <input id="inviteRedeemUser" type="text" autocomplete="username" maxlength="32" /></label>
+      <label>Choose Password (min 8 characters) <input id="inviteRedeemPass" type="password" autocomplete="new-password" /></label>
+      <label>Confirm Password <input id="inviteRedeemPass2" type="password" autocomplete="new-password" /></label>
+    </div>
+    <div class="btn-row" style="margin-top:10px;justify-content:flex-end;">
+      <button id="btnCancelInvite" type="button">Cancel</button>
+      <button id="btnSubmitInvite" class="primary" type="button">Create Account &amp; Sign In</button>
     </div>
   </div>
 </div>
@@ -2040,8 +2141,9 @@
   async function loadAdminData() {
     if (!auth.authenticated || auth.role !== 'admin') return;
     try {
-      const [uR, bR, aR, nR, eR] = await Promise.all([fetch('/api/admin/users'), fetch('/api/admin/bans'), fetch('/api/admin/audit'), fetch('/api/admin/netinfo'), fetch('/api/admin/email')]);
+      const [uR, iR, bR, aR, nR, eR] = await Promise.all([fetch('/api/admin/users'), fetch('/api/admin/invites'), fetch('/api/admin/bans'), fetch('/api/admin/audit'), fetch('/api/admin/netinfo'), fetch('/api/admin/email')]);
       if (uR.ok) renderUsers((await uR.json()).users || []);
+      if (iR.ok) renderInvites((await iR.json()).invites || []);
       if (bR.ok) renderBans((await bR.json()).bans || []);
       if (aR.ok) {
         const ad = await aR.json();
@@ -2086,6 +2188,198 @@
       });
       td.appendChild(btnDel);
       tb.appendChild(tr);
+    }
+  }
+
+  function renderInvites(invites) {
+    const tb = $('tblInvites'); if (!tb) return;
+    tb.innerHTML = '';
+    if (!invites.length) {
+      tb.innerHTML = '<tr><td colspan="5" style="color:var(--muted)">No pending invite links.</td></tr>';
+      return;
+    }
+    const nowMs = Date.now();
+    for (const inv of invites) {
+      const tr = document.createElement('tr');
+      const expMs = inv.expires_at ? Date.parse(inv.expires_at) : 0;
+      const remMin = Math.max(0, Math.round((expMs - nowMs) / 60000));
+      const remTxt = remMin >= 1440 ? `${Math.round(remMin / 1440)}d` : (remMin >= 60 ? `${Math.floor(remMin / 60)}h ${remMin % 60}m` : `${remMin}m`);
+      const expStr = inv.expires_at ? inv.expires_at.replace('T', ' ').slice(0, 16) + 'Z' : '';
+      const tdRole = document.createElement('td');
+      tdRole.innerHTML = `<span class="badge ${inv.role === 'admin' ? 'b-info' : 'b-ok'}">${inv.role}</span>`;
+      const tdHint = document.createElement('td'); tdHint.textContent = inv.username_hint || '—';
+      const tdBy = document.createElement('td'); tdBy.textContent = inv.created_by || 'admin';
+      const tdExp = document.createElement('td'); tdExp.textContent = `${remTxt} (${expStr})`;
+      const tdAct = document.createElement('td');
+      const btnRev = document.createElement('button'); btnRev.type = 'button'; btnRev.className = 'danger';
+      btnRev.style.cssText = 'padding:3px 8px;min-height:26px;font-size:0.72rem;'; btnRev.textContent = 'Revoke';
+      btnRev.addEventListener('click', async () => {
+        const resp = await fetch(`/api/admin/invites?id=${encodeURIComponent(inv.id)}`, { method: 'DELETE' });
+        const d = await resp.json();
+        if (!resp.ok) { showError(d.error || 'Revoke failed'); return; }
+        renderInvites(d.invites || []);
+      });
+      tdAct.appendChild(btnRev);
+      tr.append(tdRole, tdHint, tdBy, tdExp, tdAct);
+      tb.appendChild(tr);
+    }
+  }
+
+  // Interactive SVG Rotary Dial / Knob for Invite Expiration
+  const INVITE_EXP_STOPS = [
+    { mins: 15,    short: '15m', label: '15 minutes' },
+    { mins: 30,    short: '30m', label: '30 minutes' },
+    { mins: 60,    short: '1h',  label: '1 hour' },
+    { mins: 120,   short: '2h',  label: '2 hours' },
+    { mins: 240,   short: '4h',  label: '4 hours' },
+    { mins: 480,   short: '8h',  label: '8 hours' },
+    { mins: 720,   short: '12h', label: '12 hours' },
+    { mins: 1440,  short: '24h', label: '24 hours' },
+    { mins: 2880,  short: '48h', label: '2 days' },
+    { mins: 4320,  short: '72h', label: '3 days' },
+    { mins: 10080, short: '7d',  label: '7 days' },
+  ];
+  let inviteExpIdx = 7; // Default: 24h
+  let pendingInviteToken = '';
+
+  function polarToXY(cx, cy, r, deg) {
+    const rad = (deg - 90) * Math.PI / 180;
+    return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)];
+  }
+  function describeKnobArc(cx, cy, r, startDeg, endDeg) {
+    const [sx, sy] = polarToXY(cx, cy, r, startDeg);
+    const [ex, ey] = polarToXY(cx, cy, r, endDeg);
+    const largeArc = Math.abs(endDeg - startDeg) > 180 ? 1 : 0;
+    return `M ${sx.toFixed(2)} ${sy.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${ex.toFixed(2)} ${ey.toFixed(2)}`;
+  }
+
+  function renderInviteKnob() {
+    const svg = $('inviteExpKnob'); if (!svg) return;
+    const maxIdx = INVITE_EXP_STOPS.length - 1;
+    inviteExpIdx = Math.max(0, Math.min(maxIdx, inviteExpIdx));
+    const stop = INVITE_EXP_STOPS[inviteExpIdx];
+    const startDeg = -135, endDeg = 135;
+    const curDeg = startDeg + (inviteExpIdx / maxIdx) * (endDeg - startDeg);
+
+    $('knobTrack').setAttribute('d', describeKnobArc(50, 50, 38, startDeg, endDeg));
+    $('knobArc').setAttribute('d', inviteExpIdx === 0
+      ? describeKnobArc(50, 50, 38, startDeg, startDeg + 1.5)
+      : describeKnobArc(50, 50, 38, startDeg, curDeg));
+    $('knobPointer').setAttribute('transform', `rotate(${curDeg.toFixed(1)} 50 50)`);
+    $('knobValText').textContent = stop.short;
+    $('inviteExpDesc').textContent = `Expires in ${stop.label} (drag dial or scroll)`;
+    svg.setAttribute('aria-valuenow', String(inviteExpIdx));
+    svg.setAttribute('aria-valuetext', stop.label);
+
+    const ticksG = $('knobTicks');
+    if (!ticksG.childElementCount) {
+      for (let i = 0; i <= maxIdx; i++) {
+        const deg = startDeg + (i / maxIdx) * (endDeg - startDeg);
+        const [x1, y1] = polarToXY(50, 50, 44, deg);
+        const [x2, y2] = polarToXY(50, 50, 48, deg);
+        const ln = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        ln.setAttribute('x1', x1.toFixed(1)); ln.setAttribute('y1', y1.toFixed(1));
+        ln.setAttribute('x2', x2.toFixed(1)); ln.setAttribute('y2', y2.toFixed(1));
+        ln.setAttribute('stroke-width', '1.8'); ln.setAttribute('stroke-linecap', 'round');
+        ticksG.appendChild(ln);
+      }
+    }
+    Array.from(ticksG.children).forEach((ln, i) => {
+      ln.setAttribute('stroke', i <= inviteExpIdx ? 'var(--accent)' : 'var(--border)');
+    });
+    document.querySelectorAll('#knobPresets button').forEach((b) => {
+      b.classList.toggle('active', parseInt(b.dataset.idx, 10) === inviteExpIdx);
+    });
+  }
+
+  function initInviteKnob() {
+    const svg = $('inviteExpKnob'); if (!svg) return;
+    renderInviteKnob();
+    let dragging = false, startY = 0, startIdx = inviteExpIdx;
+
+    svg.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      startY = e.clientY;
+      startIdx = inviteExpIdx;
+      svg.setPointerCapture(e.pointerId);
+      svg.focus();
+      e.preventDefault();
+    });
+    svg.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const rect = svg.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+      const dx = e.clientX - cx, dy = e.clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 14) {
+        let deg = Math.atan2(dy, dx) * 180 / Math.PI + 90;
+        if (deg > 180) deg -= 360;
+        const clamped = Math.max(-135, Math.min(135, deg));
+        const frac = (clamped + 135) / 270;
+        const nextIdx = Math.round(frac * (INVITE_EXP_STOPS.length - 1));
+        if (nextIdx !== inviteExpIdx) { inviteExpIdx = nextIdx; renderInviteKnob(); }
+      } else {
+        const stepDelta = Math.round((startY - e.clientY) / 14);
+        const nextIdx = Math.max(0, Math.min(INVITE_EXP_STOPS.length - 1, startIdx + stepDelta));
+        if (nextIdx !== inviteExpIdx) { inviteExpIdx = nextIdx; renderInviteKnob(); }
+      }
+    });
+    const endDrag = () => { dragging = false; };
+    svg.addEventListener('pointerup', endDrag);
+    svg.addEventListener('pointercancel', endDrag);
+    svg.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      inviteExpIdx += (e.deltaY < 0 ? 1 : -1);
+      renderInviteKnob();
+    }, { passive: false });
+    svg.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowUp' || e.key === 'ArrowRight') { e.preventDefault(); inviteExpIdx++; renderInviteKnob(); }
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') { e.preventDefault(); inviteExpIdx--; renderInviteKnob(); }
+      else if (e.key === 'Home') { e.preventDefault(); inviteExpIdx = 0; renderInviteKnob(); }
+      else if (e.key === 'End') { e.preventDefault(); inviteExpIdx = INVITE_EXP_STOPS.length - 1; renderInviteKnob(); }
+    });
+    document.querySelectorAll('#knobPresets button').forEach((b) => {
+      b.addEventListener('click', () => {
+        inviteExpIdx = parseInt(b.dataset.idx, 10) || 0;
+        renderInviteKnob();
+      });
+    });
+  }
+
+  async function checkIncomingInviteToken() {
+    const params = new URLSearchParams(window.location.search);
+    const tok = (params.get('invite') || '').trim();
+    if (!tok) return;
+    // Strip the secret invite token from the address bar immediately.
+    try { window.history.replaceState({}, document.title, window.location.pathname); } catch (_) {}
+    pendingInviteToken = tok;
+    $('inviteModalErr').classList.add('hidden');
+    $('inviteModalForm').classList.remove('hidden');
+    $('btnSubmitInvite').classList.remove('hidden');
+    $('btnCancelInvite').textContent = 'Cancel';
+    $('inviteRedeemPass').value = '';
+    $('inviteRedeemPass2').value = '';
+    try {
+      const resp = await fetch(`/api/auth/invite?token=${encodeURIComponent(tok)}`);
+      const d = await resp.json();
+      if (!resp.ok || !d.valid) {
+        $('inviteModalDesc').textContent = 'This invite link cannot be used.';
+        $('inviteModalErr').textContent = d.error || 'Invite link is invalid or has expired.';
+        $('inviteModalErr').classList.remove('hidden');
+        $('inviteModalForm').classList.add('hidden');
+        $('btnSubmitInvite').classList.add('hidden');
+        $('btnCancelInvite').textContent = 'Close';
+        $('inviteModal').classList.remove('hidden');
+        return;
+      }
+      const expStr = d.expires_at ? new Date(d.expires_at).toLocaleString() : '';
+      $('inviteModalDesc').textContent = `You have been invited as an ${String(d.role || 'operator').toUpperCase()} account${expStr ? ' (link expires ' + expStr + ')' : ''}.`;
+      $('inviteRedeemUser').value = d.username_hint || '';
+      $('inviteModal').classList.remove('hidden');
+      if (d.username_hint) $('inviteRedeemPass').focus();
+      else $('inviteRedeemUser').focus();
+    } catch (e) {
+      showError('Failed to verify invite link: ' + String(e));
     }
   }
 
@@ -2153,8 +2447,8 @@
     for (const ev of rows) {
       const tr = document.createElement('tr');
       const cls = (ev.type === 'ip_blocked' || ev.type === 'vuln_probe' || ev.type === 'login_fail' || ev.type === 'gps_anomaly' || ev.type === 'health_fault') ? 'b-err'
-        : (ev.type === 'config_changed' || ev.type === 'gain_changed' || ev.type === 'defaults_reset' || ev.type === 'repeater_tx' || ev.type === 'voter_switch' || ev.type === 'voter_watchdog_policy' || ev.type === 'audit_cleared' || ev.type === 'password_changed' || ev.type === 'user_deleted' || ev.type === 'digital_interference') ? 'b-warn'
-        : (ev.type === 'login_ok' || ev.type === 'user_created' || ev.type === 'gps_locked' || ev.type === 'email_test' || ev.type === 'email_digest' || ev.type === 'webhook_test' || ev.type === 'audio_check') ? 'b-ok' : 'b-info';
+        : (ev.type === 'config_changed' || ev.type === 'gain_changed' || ev.type === 'defaults_reset' || ev.type === 'repeater_tx' || ev.type === 'voter_switch' || ev.type === 'voter_watchdog_policy' || ev.type === 'audit_cleared' || ev.type === 'password_changed' || ev.type === 'user_deleted' || ev.type === 'invite_revoked' || ev.type === 'digital_interference') ? 'b-warn'
+        : (ev.type === 'login_ok' || ev.type === 'user_created' || ev.type === 'invite_created' || ev.type === 'invite_redeemed' || ev.type === 'gps_locked' || ev.type === 'email_test' || ev.type === 'email_digest' || ev.type === 'webhook_test' || ev.type === 'audio_check') ? 'b-ok' : 'b-info';
       const ts = (ev.timestamp || '').replace('T', ' ').slice(0, 19);
       const td1 = document.createElement('td'); td1.textContent = ts;
       const td2 = document.createElement('td'); td2.innerHTML = `<span class="badge ${cls}">${ev.type}</span>`;
@@ -2478,6 +2772,98 @@
     renderUsers(d.users || []);
     loadAdminData();
   });
+
+  $('btnCreateInvite').addEventListener('click', async () => {
+    showError('');
+    const stop = INVITE_EXP_STOPS[inviteExpIdx] || INVITE_EXP_STOPS[7];
+    $('btnCreateInvite').disabled = true;
+    try {
+      const resp = await fetch('/api/admin/invites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          role: $('inviteRole').value,
+          username_hint: $('inviteUserHint').value.trim(),
+          expires_minutes: stop.mins,
+        }),
+      });
+      const d = await resp.json();
+      if (!resp.ok) { showError(d.error || 'Failed to generate invite link'); return; }
+      const url = `${window.location.origin}${window.location.pathname}?invite=${encodeURIComponent(d.token)}`;
+      $('inviteLinkURL').value = url;
+      const expLocal = d.invite && d.invite.expires_at ? new Date(d.invite.expires_at).toLocaleString() : stop.label;
+      $('inviteLinkMeta').textContent = `${(d.invite && d.invite.role) || $('inviteRole').value} · expires ${expLocal}`;
+      $('inviteLinkOut').classList.remove('hidden');
+      $('inviteUserHint').value = '';
+      renderInvites(d.invites || []);
+      loadAdminData();
+    } catch (e) {
+      showError('Invite error: ' + String(e));
+    } finally {
+      $('btnCreateInvite').disabled = false;
+    }
+  });
+
+  $('btnCopyInvite').addEventListener('click', async () => {
+    const inp = $('inviteLinkURL');
+    const url = inp.value;
+    if (!url) return;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        inp.focus(); inp.select();
+        document.execCommand('copy');
+      }
+      const btn = $('btnCopyInvite');
+      const prev = btn.textContent;
+      btn.textContent = '✓ Copied!';
+      setTimeout(() => { btn.textContent = prev; }, 1800);
+    } catch (_) {
+      inp.focus(); inp.select();
+    }
+  });
+
+  $('btnCancelInvite').addEventListener('click', () => {
+    pendingInviteToken = '';
+    $('inviteModal').classList.add('hidden');
+  });
+  async function submitInviteRedeem() {
+    $('inviteModalErr').classList.add('hidden');
+    const username = $('inviteRedeemUser').value.trim();
+    const password = $('inviteRedeemPass').value;
+    const password2 = $('inviteRedeemPass2').value;
+    if (password !== password2) {
+      $('inviteModalErr').textContent = 'Passwords do not match.';
+      $('inviteModalErr').classList.remove('hidden');
+      return;
+    }
+    $('btnSubmitInvite').disabled = true;
+    try {
+      const resp = await fetch('/api/auth/invite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: pendingInviteToken, username, password }),
+      });
+      const d = await resp.json();
+      if (!resp.ok) {
+        $('inviteModalErr').textContent = d.error || 'Could not redeem invite link';
+        $('inviteModalErr').classList.remove('hidden');
+        return;
+      }
+      pendingInviteToken = '';
+      $('inviteModal').classList.add('hidden');
+      await refreshAuthAndBoot();
+      switchTab('config');
+    } catch (e) {
+      $('inviteModalErr').textContent = String(e);
+      $('inviteModalErr').classList.remove('hidden');
+    } finally {
+      $('btnSubmitInvite').disabled = false;
+    }
+  }
+  $('btnSubmitInvite').addEventListener('click', submitInviteRedeem);
+  $('inviteRedeemPass2').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitInviteRedeem(); });
   $('btnRefreshAdmin').addEventListener('click', loadAdminData);
   $('auditFilter').addEventListener('input', renderAudit);
   $('btnSaveAuditLimit').addEventListener('click', async () => {
@@ -3566,7 +3952,8 @@
     applySpecScaleUI(false);
     applyTheme(localStorage.getItem('sdrVoterTheme') || 'midnight');
   } catch (_) {}
-  refreshAuthAndBoot().catch(e => showError('Init failed: ' + e.message));
+  initInviteKnob();
+  refreshAuthAndBoot().then(() => checkIncomingInviteToken()).catch(e => showError('Init failed: ' + e.message));
 })();
 </script>
 </body>

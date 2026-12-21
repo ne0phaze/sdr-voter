@@ -7,8 +7,11 @@ import (
 	"math"
 	"net/http"
 	"net/http/cookiejar"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ne0phaze/sdr-voter/internal/config"
 	"github.com/ne0phaze/sdr-voter/internal/dsp"
@@ -291,5 +294,74 @@ func TestDiffConfigsIncludesChannelBWHz(t *testing.T) {
 	diff := web.DiffConfigs(oldCfg, newCfg)
 	if !strings.Contains(diff, "dsp.channel_bw_hz: 12500 -> 15000") {
 		t.Fatalf("expected diff to include dsp.channel_bw_hz change, got %q", diff)
+	}
+}
+
+func TestUserInviteLinksLifecycleAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	sm, err := web.NewSecurityManager(dir)
+	if err != nil {
+		t.Fatalf("NewSecurityManager: %v", err)
+	}
+	if _, err := sm.CreateUser("rootadmin", "AdminPass123!", "admin", "bootstrap"); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	// Reject out-of-range TTLs (< 5m or > 7d).
+	if _, _, err := sm.CreateInvite("operator", "", "rootadmin", 2*time.Minute); err == nil {
+		t.Fatal("expected error for TTL < 5m")
+	}
+	if _, _, err := sm.CreateInvite("operator", "", "rootadmin", 10*24*time.Hour); err == nil {
+		t.Fatal("expected error for TTL > 7d")
+	}
+
+	// Create valid invite and verify plaintext token is never written to disk.
+	inv, token, err := sm.CreateInvite("operator", "k7test", "rootadmin", 15*time.Minute)
+	if err != nil || token == "" || inv.ID == "" {
+		t.Fatalf("CreateInvite failed: inv=%+v err=%v", inv, err)
+	}
+	rawDisk, err := os.ReadFile(filepath.Join(dir, "invites.json"))
+	if err != nil {
+		t.Fatalf("read invites.json: %v", err)
+	}
+	if strings.Contains(string(rawDisk), token) {
+		t.Fatal("plaintext invite token must never be persisted to disk")
+	}
+
+	// Reload from disk and validate invite survives restart.
+	sm2, err := web.NewSecurityManager(dir)
+	if err != nil {
+		t.Fatalf("reload NewSecurityManager: %v", err)
+	}
+	val, err := sm2.ValidateInvite(token)
+	if err != nil || val.Role != "operator" || val.UsernameHint != "k7test" {
+		t.Fatalf("ValidateInvite after reload failed: val=%+v err=%v", val, err)
+	}
+
+	// Redeem invite -> creates user, authenticates, and consumes token (single-use).
+	u, _, err := sm2.RedeemInvite(token, "k7test", "OperatorPass123!")
+	if err != nil || u.Username != "k7test" || u.Role != "operator" {
+		t.Fatalf("RedeemInvite failed: u=%+v err=%v", u, err)
+	}
+	if _, err := sm2.Authenticate("127.0.0.1", "test-agent", "k7test", "OperatorPass123!"); err != nil {
+		t.Fatalf("expected redeemed user to authenticate: %v", err)
+	}
+	if _, err := sm2.ValidateInvite(token); err == nil {
+		t.Fatal("expected consumed invite token to fail validation")
+	}
+	if _, _, err := sm2.RedeemInvite(token, "otheruser", "AnotherPass123!"); err == nil {
+		t.Fatal("expected consumed invite token to reject replay")
+	}
+
+	// Create and revoke a second invite.
+	inv2, tok2, err := sm2.CreateInvite("admin", "", "rootadmin", 24*time.Hour)
+	if err != nil {
+		t.Fatalf("CreateInvite 2: %v", err)
+	}
+	if err := sm2.RevokeInvite(inv2.ID); err != nil {
+		t.Fatalf("RevokeInvite: %v", err)
+	}
+	if _, err := sm2.ValidateInvite(tok2); err == nil {
+		t.Fatal("expected revoked invite token to fail validation")
 	}
 }

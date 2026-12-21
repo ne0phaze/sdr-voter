@@ -155,6 +155,7 @@ func NewServer(eng *engine.Engine, listenAddr string) *Server {
 	mux.HandleFunc("/api/auth/bootstrap", s.handleAuthBootstrap)
 	mux.HandleFunc("/api/auth/login", s.handleAuthLogin)
 	mux.HandleFunc("/api/auth/logout", s.handleAuthLogout)
+	mux.HandleFunc("/api/auth/invite", s.handleAuthInvite)
 
 	// Operator/Admin protected endpoints
 	mux.HandleFunc("/api/presets", s.requireAuth(s.handlePresets))
@@ -198,6 +199,7 @@ func NewServer(eng *engine.Engine, listenAddr string) *Server {
 	// Admin-only security, user management, email alerts & audit log endpoints
 	mux.HandleFunc("/api/admin/users", s.requireAdmin(s.handleAdminUsers))
 	mux.HandleFunc("/api/admin/users/password", s.requireAdmin(s.handleAdminUserPassword))
+	mux.HandleFunc("/api/admin/invites", s.requireAdmin(s.handleAdminInvites))
 	mux.HandleFunc("/api/admin/audit", s.requireAdmin(s.handleAdminAudit))
 	mux.HandleFunc("/api/admin/audit/clear", s.requireAdmin(s.handleAdminAuditClear))
 	mux.HandleFunc("/api/admin/audit/config", s.requireAdmin(s.handleAdminAuditConfig))
@@ -659,6 +661,120 @@ func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 		s.audit(r, "user_deleted", fmt.Sprintf("Deleted user %q", username))
 		s.notifyAccountOp(r, "deleted", actor, username, "-")
 		writeJSON(w, http.StatusOK, map[string]any{"users": s.sec.ListUsers()})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminInvites(w http.ResponseWriter, r *http.Request) {
+	if s.sec == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "security not enabled"})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"invites": s.sec.ListInvites()})
+	case http.MethodPost:
+		var req struct {
+			Role           string `json:"role"`
+			UsernameHint   string `json:"username_hint"`
+			ExpiresMinutes int    `json:"expires_minutes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
+		if req.ExpiresMinutes <= 0 {
+			req.ExpiresMinutes = 24 * 60
+		}
+		actor, _, _ := s.currentActor(r)
+		inv, token, err := s.sec.CreateInvite(req.Role, req.UsernameHint, actor, time.Duration(req.ExpiresMinutes)*time.Minute)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		hintDesc := ""
+		if inv.UsernameHint != "" {
+			hintDesc = fmt.Sprintf(", hint=%q", inv.UsernameHint)
+		}
+		s.audit(r, "invite_created", fmt.Sprintf("Created %s invite %s (expires in %dm%s)", inv.Role, inv.ID, req.ExpiresMinutes, hintDesc))
+		writeJSON(w, http.StatusOK, map[string]any{
+			"invite":  inv,
+			"token":   token,
+			"invites": s.sec.ListInvites(),
+		})
+	case http.MethodDelete:
+		id := r.URL.Query().Get("id")
+		if err := s.sec.RevokeInvite(id); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		s.audit(r, "invite_revoked", fmt.Sprintf("Revoked pending invite %s", id))
+		writeJSON(w, http.StatusOK, map[string]any{"invites": s.sec.ListInvites()})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAuthInvite(w http.ResponseWriter, r *http.Request) {
+	if s.sec == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "security not enabled"})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		token := r.URL.Query().Get("token")
+		inv, err := s.sec.ValidateInvite(token)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"valid": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"valid":         true,
+			"role":          inv.Role,
+			"username_hint": inv.UsernameHint,
+			"expires_at":    inv.ExpiresAt,
+		})
+	case http.MethodPost:
+		var req struct {
+			Token    string `json:"token"`
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
+		ip := ClientIP(r)
+		u, inv, err := s.sec.RedeemInvite(req.Token, req.Username, req.Password)
+		if err != nil {
+			if strings.Contains(err.Error(), "invalid or has expired") {
+				s.sec.LogAudit(AuditEvent{
+					Type: "login_fail", IP: ip, CountryCode: ClientCountryHint(r), Method: r.Method, Path: r.URL.Path,
+					UserAgent: r.UserAgent(), Details: "Failed invite redemption (invalid or expired token)",
+				})
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		s.sec.LogAudit(AuditEvent{
+			Type: "invite_redeemed", IP: ip, CountryCode: ClientCountryHint(r), User: u.Username, Method: r.Method, Path: r.URL.Path,
+			UserAgent: r.UserAgent(), Details: fmt.Sprintf("Redeemed invite %s created by %q (role=%s)", inv.ID, inv.CreatedBy, u.Role),
+		})
+		s.notifyAccountOp(r, "created (invite)", inv.CreatedBy, u.Username, u.Role)
+		sess, err := s.sec.Authenticate(ip, r.UserAgent(), req.Username, req.Password)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		setSessionCookie(w, r, sess)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"authenticated": true,
+			"username":      sess.Username,
+			"role":          sess.Role,
+		})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}

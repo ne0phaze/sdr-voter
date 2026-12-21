@@ -53,6 +53,28 @@ type PublicUser struct {
 	CreatedBy   string    `json:"created_by,omitempty"`
 }
 
+// UserInvite represents a persisted single-use, time-expiring account invite.
+// Only the SHA-256 hash of the invite token is persisted to disk.
+type UserInvite struct {
+	ID           string    `json:"id"`
+	TokenHash    string    `json:"token_hash"`
+	Role         string    `json:"role"`
+	UsernameHint string    `json:"username_hint,omitempty"`
+	CreatedBy    string    `json:"created_by,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+// PublicInvite omits the secret token hash for safe display in the Admin UI and redemption handshake.
+type PublicInvite struct {
+	ID           string    `json:"id"`
+	Role         string    `json:"role"`
+	UsernameHint string    `json:"username_hint,omitempty"`
+	CreatedBy    string    `json:"created_by,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	ExpiresAt    time.Time `json:"expires_at"`
+}
+
 // Session represents an active authenticated browser session.
 type Session struct {
 	Token     string
@@ -107,10 +129,12 @@ type SecurityManager struct {
 	auditFileMu    sync.Mutex
 	dataDir        string
 	usersPath      string
+	invitesPath    string
 	auditPath      string
 	settingsPath   string
 	setupToken     string // One-time token allowing remote first-admin creation if not on LAN/Tailscale
 	users          map[string]*UserAccount
+	invites        map[string]*UserInvite
 	sessions       map[string]*Session
 	bans           map[string]*IPBan
 	activity       map[string]*ipActivity
@@ -144,6 +168,7 @@ func NewSecurityManager(dataDir string) (*SecurityManager, error) {
 	sm := &SecurityManager{
 		dataDir:        dataDir,
 		users:          make(map[string]*UserAccount),
+		invites:        make(map[string]*UserInvite),
 		sessions:       make(map[string]*Session),
 		bans:           make(map[string]*IPBan),
 		activity:       make(map[string]*ipActivity),
@@ -158,10 +183,12 @@ func NewSecurityManager(dataDir string) (*SecurityManager, error) {
 			return nil, fmt.Errorf("create security data dir: %w", err)
 		}
 		sm.usersPath = filepath.Join(dataDir, "users.json")
+		sm.invitesPath = filepath.Join(dataDir, "invites.json")
 		sm.auditPath = filepath.Join(dataDir, "audit.jsonl")
 		sm.settingsPath = filepath.Join(dataDir, "security_settings.json")
 		_ = sm.loadSettings()
 		_ = sm.loadUsers()
+		_ = sm.loadInvites()
 		_ = sm.loadAuditTail()
 	}
 	return sm, nil
@@ -575,6 +602,240 @@ func (sm *SecurityManager) CreateUser(username, password, role, createdBy string
 		return PublicUser{}, fmt.Errorf("save users: %w", err)
 	}
 	return toPublicUser(acc), nil
+}
+
+func toPublicInvite(inv *UserInvite) PublicInvite {
+	return PublicInvite{
+		ID:           inv.ID,
+		Role:         inv.Role,
+		UsernameHint: inv.UsernameHint,
+		CreatedBy:    inv.CreatedBy,
+		CreatedAt:    inv.CreatedAt,
+		ExpiresAt:    inv.ExpiresAt,
+	}
+}
+
+func hashInviteToken(token string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
+	return hex.EncodeToString(sum[:])
+}
+
+func (sm *SecurityManager) loadInvites() error {
+	if sm.invitesPath == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(sm.invitesPath)
+	if err != nil {
+		return err
+	}
+	var list []*UserInvite
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	sm.mu.Lock()
+	for _, inv := range list {
+		if inv != nil && inv.ID != "" && inv.TokenHash != "" && now.Before(inv.ExpiresAt) {
+			sm.invites[inv.ID] = inv
+		}
+	}
+	sm.mu.Unlock()
+	return nil
+}
+
+func (sm *SecurityManager) saveInvitesLocked() error {
+	if sm.invitesPath == "" {
+		return nil
+	}
+	list := make([]*UserInvite, 0, len(sm.invites))
+	for _, inv := range sm.invites {
+		list = append(list, inv)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].CreatedAt.After(list[j].CreatedAt) })
+	raw, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := sm.invitesPath + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, sm.invitesPath)
+}
+
+func (sm *SecurityManager) pruneExpiredInvitesLocked(now time.Time) bool {
+	pruned := false
+	for id, inv := range sm.invites {
+		if !now.Before(inv.ExpiresAt) {
+			delete(sm.invites, id)
+			pruned = true
+		}
+	}
+	return pruned
+}
+
+// CreateInvite creates a single-use, time-expiring invite link token (stored hashed on disk).
+// The plaintext token is returned once to the creating admin and cannot be recovered later.
+func (sm *SecurityManager) CreateInvite(role, usernameHint, createdBy string, ttl time.Duration) (PublicInvite, string, error) {
+	const (
+		minInviteTTL = 5 * time.Minute
+		maxInviteTTL = 7 * 24 * time.Hour
+	)
+	if ttl < minInviteTTL || ttl > maxInviteTTL {
+		return PublicInvite{}, "", errors.New("invite expiration must be between 5 minutes and 7 days")
+	}
+	role = strings.ToLower(strings.TrimSpace(role))
+	if role != "admin" && role != "operator" {
+		role = "operator"
+	}
+	usernameHint = strings.TrimSpace(usernameHint)
+	if usernameHint != "" {
+		if len(usernameHint) < 3 || len(usernameHint) > 32 || strings.ContainsAny(usernameHint, " \t\r\n/\\:") {
+			return PublicInvite{}, "", errors.New("suggested username must be 3–32 characters with no spaces")
+		}
+	}
+
+	rawBytes := make([]byte, 32)
+	if _, err := rand.Read(rawBytes); err != nil {
+		return PublicInvite{}, "", err
+	}
+	rawToken := base64.RawURLEncoding.EncodeToString(rawBytes)
+	tokHash := hashInviteToken(rawToken)
+	now := time.Now().UTC()
+
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	sm.pruneExpiredInvitesLocked(now)
+	if len(sm.invites) >= 50 {
+		return PublicInvite{}, "", errors.New("too many pending invites (max 50); revoke unused invites first")
+	}
+	inv := &UserInvite{
+		ID:           randomHex(6),
+		TokenHash:    tokHash,
+		Role:         role,
+		UsernameHint: usernameHint,
+		CreatedBy:    createdBy,
+		CreatedAt:    now,
+		ExpiresAt:    now.Add(ttl),
+	}
+	sm.invites[inv.ID] = inv
+	if err := sm.saveInvitesLocked(); err != nil {
+		delete(sm.invites, inv.ID)
+		return PublicInvite{}, "", fmt.Errorf("save invites: %w", err)
+	}
+	return toPublicInvite(inv), rawToken, nil
+}
+
+// ListInvites returns active (unexpired) pending invites without secret tokens.
+func (sm *SecurityManager) ListInvites() []PublicInvite {
+	now := time.Now().UTC()
+	sm.mu.Lock()
+	if sm.pruneExpiredInvitesLocked(now) {
+		_ = sm.saveInvitesLocked()
+	}
+	out := make([]PublicInvite, 0, len(sm.invites))
+	for _, inv := range sm.invites {
+		out = append(out, toPublicInvite(inv))
+	}
+	sm.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out
+}
+
+// RevokeInvite permanently invalidates a pending invite by ID.
+func (sm *SecurityManager) RevokeInvite(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errors.New("invite id is required")
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if _, ok := sm.invites[id]; !ok {
+		return errors.New("invite not found or already expired")
+	}
+	delete(sm.invites, id)
+	return sm.saveInvitesLocked()
+}
+
+func (sm *SecurityManager) findInviteByTokenLocked(token string, now time.Time) *UserInvite {
+	token = strings.TrimSpace(token)
+	if len(token) < 16 {
+		return nil
+	}
+	wantHash := []byte(hashInviteToken(token))
+	var matched *UserInvite
+	for _, inv := range sm.invites {
+		if !now.Before(inv.ExpiresAt) {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(inv.TokenHash), wantHash) == 1 {
+			matched = inv
+		}
+	}
+	return matched
+}
+
+// ValidateInvite checks whether a plaintext invite token is active and unexpired.
+func (sm *SecurityManager) ValidateInvite(token string) (PublicInvite, error) {
+	now := time.Now().UTC()
+	sm.mu.RLock()
+	inv := sm.findInviteByTokenLocked(token, now)
+	sm.mu.RUnlock()
+	if inv == nil {
+		return PublicInvite{}, errors.New("invite link is invalid or has expired")
+	}
+	return toPublicInvite(inv), nil
+}
+
+// RedeemInvite atomically validates & consumes a single-use invite token and creates the new account.
+func (sm *SecurityManager) RedeemInvite(token, username, password string) (PublicUser, PublicInvite, error) {
+	username = strings.TrimSpace(username)
+	if len(username) < 3 || len(username) > 32 || strings.ContainsAny(username, " \t\r\n/\\:") {
+		return PublicUser{}, PublicInvite{}, errors.New("username must be 3–32 characters with no spaces")
+	}
+	if len(password) < 8 {
+		return PublicUser{}, PublicInvite{}, errors.New("password must be at least 8 characters")
+	}
+
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return PublicUser{}, PublicInvite{}, err
+	}
+	hash := pbkdf2SHA256([]byte(password), salt, pbkdf2Iterations, 32)
+	now := time.Now().UTC()
+
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	sm.pruneExpiredInvitesLocked(now)
+	inv := sm.findInviteByTokenLocked(token, now)
+	if inv == nil {
+		return PublicUser{}, PublicInvite{}, errors.New("invite link is invalid or has expired")
+	}
+	key := strings.ToLower(username)
+	if _, exists := sm.users[key]; exists {
+		return PublicUser{}, PublicInvite{}, fmt.Errorf("username %q is already taken — choose another", username)
+	}
+	createdBy := "invite"
+	if inv.CreatedBy != "" {
+		createdBy = "invite:" + inv.CreatedBy
+	}
+	acc := &UserAccount{
+		Username:  username,
+		Role:      inv.Role,
+		SaltHex:   hex.EncodeToString(salt),
+		HashHex:   hex.EncodeToString(hash),
+		CreatedAt: now,
+		CreatedBy: createdBy,
+	}
+	sm.users[key] = acc
+	if err := sm.saveUsersLocked(); err != nil {
+		delete(sm.users, key)
+		return PublicUser{}, PublicInvite{}, fmt.Errorf("save users: %w", err)
+	}
+	pubInv := toPublicInvite(inv)
+	delete(sm.invites, inv.ID)
+	_ = sm.saveInvitesLocked()
+	return toPublicUser(acc), pubInv, nil
 }
 
 // UpdatePassword changes a user's password and revokes their existing sessions.

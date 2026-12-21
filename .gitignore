@@ -18,6 +18,7 @@
 # Private planning / chat context docs & runtime security files (never publish)
 /.local-context/
 users.json
+invites.json
 audit.jsonl
 security_settings.json
 presets.json
